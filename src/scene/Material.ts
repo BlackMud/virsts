@@ -388,3 +388,223 @@ export class LambertMaterial extends Material {
     this.bindGroup = null;
   }
 }
+
+// ============================================================================
+// Blinn-Phong 镜面高光材质（漫反射 + 半程向量镜面高光亮斑）
+// ============================================================================
+export interface PhongMaterialOptions extends BasicMaterialOptions {
+  shininess?: number; // 高光锐利度指数（越大光斑越小越亮，如 16, 32, 64, 128）
+  specularStrength?: number; // 高光整体反射强度（0.0 ~ 2.0，默认 0.8）
+}
+
+export class PhongMaterial extends Material {
+  public color: [number, number, number, number];
+  public shininess: number;
+  public specularStrength: number;
+
+  private map: Texture2D | null;
+  private ownedFallbackTex: Texture2D | null = null;
+
+  private uniformBuffer: UniformBuffer | null = null;
+  private bindGroup: GPUBindGroup | null = null;
+  private isDirty = true;
+
+  private static layoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
+
+  private static readonly shaderCode = /* wgsl */ `
+    struct FrameUniforms {
+      viewProj: mat4x4<f32>,
+      lightPosAndIntensity: vec4<f32>, // xyz = 点光源坐标, w = 亮度强度
+      lightColorAndAmbient: vec4<f32>, // rgb = 光源颜色, w = 环境光强度
+      cameraPos: vec4<f32>,            // xyz = 相机世界坐标
+    };
+
+    struct MaterialUniforms {
+      baseColor: vec4<f32>,
+      specularParams: vec4<f32>, // x = shininess, y = specularStrength
+    };
+
+    @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+
+    @group(1) @binding(0) var<uniform> mat: MaterialUniforms;
+    @group(1) @binding(1) var baseSampler: sampler;
+    @group(1) @binding(2) var baseMap: texture_2d<f32>;
+
+    @group(2) @binding(0) var<storage, read> models: array<mat4x4<f32>>;
+
+    struct VertexInput {
+      @location(0) position: vec3<f32>,
+      @location(1) normal: vec3<f32>,
+      @location(2) uv: vec2<f32>,
+    };
+
+    struct VertexOutput {
+      @builtin(position) clipPos: vec4<f32>,
+      @location(0) worldPos: vec3<f32>,
+      @location(1) worldNormal: vec3<f32>,
+      @location(2) uv: vec2<f32>,
+    };
+
+    @vertex
+    fn vs_main(
+      in: VertexInput,
+      @builtin(instance_index) instanceIdx: u32
+    ) -> VertexOutput {
+      var out: VertexOutput;
+      let modelMatrix = models[instanceIdx];
+      let worldPosition = modelMatrix * vec4<f32>(in.position, 1.0);
+      out.clipPos = frame.viewProj * worldPosition;
+      out.worldPos = worldPosition.xyz;
+      out.worldNormal = (modelMatrix * vec4<f32>(in.normal, 0.0)).xyz;
+      out.uv = in.uv;
+      return out;
+    }
+
+    @fragment
+    fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+      let texColor = textureSample(baseMap, baseSampler, in.uv);
+      let albedo = texColor * mat.baseColor;
+
+      // 1. 准备法线 N、光线方向 L、视线方向 V
+      let N = normalize(in.worldNormal);
+      let lightVec = frame.lightPosAndIntensity.xyz - in.worldPos;
+      let dist = length(lightVec);
+      let L = lightVec / max(dist, 0.0001);
+      let V = normalize(frame.cameraPos.xyz - in.worldPos);
+
+      // 2. 距离衰减
+      let intensity = frame.lightPosAndIntensity.w;
+      let attenuation = intensity / (1.0 + 0.08 * dist + 0.02 * dist * dist);
+
+      // 3. 朗伯漫反射项 (Diffuse)
+      let diff = max(dot(N, L), 0.0);
+
+      // 4. Blinn-Phong 半程向量镜面高光项 (Specular)
+      let H = normalize(L + V);
+      let shininess = max(mat.specularParams.x, 1.0);
+      let specStrength = mat.specularParams.y;
+      // 只有当表面朝向光源 (diff > 0) 时才产生高光，防止背光面漏光
+      var spec = 0.0;
+      if (diff > 0.0) {
+        spec = pow(max(dot(N, H), 0.0), shininess) * specStrength;
+      }
+
+      // 5. 最终颜色合成：环境光 + 漫反射 + 白色高光亮斑
+      let ambient = frame.lightColorAndAmbient.w;
+      let lightColor = frame.lightColorAndAmbient.rgb;
+
+      let ambientPart = albedo.rgb * ambient;
+      let diffusePart = albedo.rgb * lightColor * diff * attenuation;
+      let specularPart = lightColor * spec * attenuation;
+
+      return vec4<f32>(ambientPart + diffusePart + specularPart, albedo.a);
+    }
+  `;
+
+  constructor(options: PhongMaterialOptions = {}) {
+    super();
+    this.name = "PhongPipeline";
+    this.color = options.color
+      ? ([...options.color] as [number, number, number, number])
+      : (new Array(1, 1, 1, 1) as [number, number, number, number]);
+    this.shininess = options.shininess ?? 32;
+    this.specularStrength = options.specularStrength ?? 0.8;
+    this.map = options.map ?? null;
+    if (options.cullMode !== undefined) this.cullMode = options.cullMode;
+    if (options.transparent !== undefined) {
+      this.transparent = options.transparent;
+      this.depthWriteEnabled = !options.transparent;
+    }
+  }
+
+  setColor(r: number, g: number, b: number, a = 1): this {
+    this.color = new Array(r, g, b, a) as [number, number, number, number];
+    this.isDirty = true;
+    return this;
+  }
+
+  setShininess(value: number): this {
+    this.shininess = value;
+    this.isDirty = true;
+    return this;
+  }
+
+  setSpecularStrength(value: number): this {
+    this.specularStrength = value;
+    this.isDirty = true;
+    return this;
+  }
+
+  setMap(texture: Texture2D | null): this {
+    this.map = texture;
+    this.isDirty = true;
+    return this;
+  }
+
+  getShaderCode(): string {
+    return PhongMaterial.shaderCode;
+  }
+
+  getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
+    let layout = PhongMaterial.layoutCache.get(device);
+    if (!layout) {
+      layout = device.createBindGroupLayout({
+        label: "PhongMaterial @group(1) layout",
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            buffer: { type: "uniform" },
+          },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+        ],
+      });
+      PhongMaterial.layoutCache.set(device, layout);
+    }
+    return layout;
+  }
+
+  getBindGroup(device: GPUDevice): GPUBindGroup {
+    // 8 个 float（32 字节）：baseColor (4 floats) + specularParams (4 floats)
+    if (!this.uniformBuffer) {
+      this.uniformBuffer = new UniformBuffer(device, 8, "PhongMaterial UBO");
+    }
+
+    if (this.isDirty || !this.bindGroup) {
+      this.uniformBuffer.set(this.color, 0);
+      this.uniformBuffer.set([this.shininess, this.specularStrength, 0, 0], 4);
+      this.uniformBuffer.upload();
+
+      let activeTex = this.map;
+      if (!activeTex) {
+        if (!this.ownedFallbackTex) {
+          this.ownedFallbackTex = Texture2D.createSolidColor(device);
+        }
+        activeTex = this.ownedFallbackTex;
+      }
+
+      this.bindGroup = device.createBindGroup({
+        label: "PhongMaterial bindGroup",
+        layout: this.getBindGroupLayout(device),
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuffer.buffer } },
+          { binding: 1, resource: activeTex.sampler },
+          { binding: 2, resource: activeTex.view },
+        ],
+      });
+
+      this.isDirty = false;
+    }
+
+    return this.bindGroup;
+  }
+
+  override destroy(): void {
+    this.uniformBuffer?.destroy();
+    this.ownedFallbackTex?.destroy();
+    this.uniformBuffer = null;
+    this.ownedFallbackTex = null;
+    this.bindGroup = null;
+  }
+}
