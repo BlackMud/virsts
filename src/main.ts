@@ -46,7 +46,8 @@ observer.observe(canvas);
 // 屏蔽 Canvas 上的浏览器默认右键菜单
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
-let dragButton = -1; // -1: 未按下, 0: 左键旋转, 2: 右键平移
+// -1: 未按下, 0: 左键旋转, 2: 右键平移
+let dragButton = -1;
 canvas.addEventListener("pointerdown", (e) => {
   if (e.button === 0 || e.button === 2) {
     dragButton = e.button;
