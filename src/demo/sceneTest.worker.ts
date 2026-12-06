@@ -12,6 +12,7 @@ import {
 import { Mesh } from "../scene/Mesh";
 import { ForwardRenderer } from "../renderer/ForwardRenderer";
 import { OrbitControls } from "../controls/OrbitControls";
+import { PointLight } from "../scene/Light";
 
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
@@ -46,6 +47,10 @@ async function initScene(
   // 2. 初始化升级后的前向渲染器（Uniform 相机 + DynamicStorageBuffer 模型矩阵）
   const renderer = new ForwardRenderer(gpu);
   const scene = new Node3D();
+
+  // 创建太阳点光源并加入渲染器
+  const sunLight = new PointLight([0, 0, 0], [1.0, 0.9, 0.7], 3.0);
+  renderer.addPointLight(sunLight);
 
   // 3. 初始化透视相机与轨道控制器
   camera = new PerspectiveCamera(55, gpu.aspect, 0.1, 100);
@@ -102,11 +107,11 @@ async function initScene(
     moon.setRotation(0, t * 2.0, 0);
 
     // 循环中同步点光源位置
-    renderer.lightPosition.set([
+    sunLight.setPosition(
       sun.worldMatrix.at(12) ?? 0,
       sun.worldMatrix.at(13) ?? 0,
       sun.worldMatrix.at(14) ?? 0,
-    ]);
+    );
 
     // 更新阻尼轨道相机
     controls.update();
