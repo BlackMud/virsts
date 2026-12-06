@@ -4,46 +4,27 @@ import { PerspectiveCamera } from "../scene/Camera";
 export class OrbitControls {
   private readonly camera: PerspectiveCamera;
 
-  /**
-   * 相机盯住的中心目标点（支持平移改变观察中心）
-   */
+  // 当前实际的观察中心点
   public readonly target: Vec3 = vec3.fromValues(0, 0, 0);
+  // 目标观察中心点（用于实现平移的阻尼缓动惯性）
+  private readonly targetPan: Vec3 = vec3.fromValues(0, 0, 0);
 
-  /**
-   * 球坐标参数：
-   * radius: 当前相机到目标点的距离
-   * yaw: 当前水平偏航角（绕 Y 轴旋转）
-   * pitch: 当前垂直俯仰角（绕 X 轴旋转）
-   */
+  // 当前实际的球坐标状态
   public radius = 8;
-  public yaw = 0; // 水平偏航角（弧度）
+  public yaw = 0;
   public pitch = 0.3;
 
-  /**
-   * 目标球坐标（用于实现丝滑的阻尼缓动惯性）
-   * targetRadius: 目标半径
-   * targetYaw: 目标偏航角
-   * targetPitch: 目标俯仰角  
-   */
+  // 目标球坐标状态
   private targetRadius = 8;
   private targetYaw = 0;
   private targetPitch = 0.3;
 
-  /**
-   * 相机控制参数配置
-   * rotateSpeed: 鼠标拖拽旋转的灵敏度
-   * zoomSpeed: 鼠标滚轮缩放的灵敏度
-   * minRadius: 相机距离目标点的最小距离
-   * maxRadius: 相机距离目标点的最大距离
-   * minPitch: 相机俯仰角的最小值（防止翻过头顶）
-   * maxPitch: 相机俯仰角的最大值（防止翻过头顶）
-   * enableDamping: 是否启用阻尼缓动效果
-   * dampingFactor: 阻尼缓动的插值系数（0~1，越大越快）
-   */
+  // 控制参数配置
   public rotateSpeed = 0.006;
   public zoomSpeed = 0.0015;
+  public panSpeed = 0.0012;
   public minRadius = 1.5;
-  public maxRadius = 20;
+  public maxRadius = 100;
   public minPitch = -Math.PI * 0.48;
   public maxPitch = Math.PI * 0.48;
   public enableDamping = true;
@@ -55,25 +36,23 @@ export class OrbitControls {
   }
 
   /**
-   * 根据相机当前的位置，反向计算出初始的 radius、yaw、pitch（避免第一帧镜头跳变）
+   * 根据相机当前位置与 target，反向同步初始球坐标（避免首帧跳变）
    */
   syncFromCamera(): void {
-    // 获取相机在世界空间的坐标
+    vec3.copy(this.target, this.targetPan);
+
     const cx = this.camera.position.at(0) ?? 0;
     const cy = this.camera.position.at(1) ?? 0;
     const cz = this.camera.position.at(2) ?? 8;
 
-    // 获取相机盯住的目标点在世界空间的坐标
     const tx = this.target.at(0) ?? 0;
     const ty = this.target.at(1) ?? 0;
     const tz = this.target.at(2) ?? 0;
 
-    // 1：计算相机相对于目标点的偏移量 (dx, dy, dz)
     const dx = cx - tx;
     const dy = cy - ty;
     const dz = cz - tz;
 
-    // 2：根据偏移量计算球坐标（radius、yaw、pitch）
     this.radius = Math.max(this.minRadius, Math.hypot(dx, dy, dz));
     this.pitch = Math.max(
       this.minPitch,
@@ -90,7 +69,16 @@ export class OrbitControls {
   }
 
   /**
-   * 响应鼠标拖拽旋转（传入主线程的 movementX, movementY）
+   * 外部直接修改观察目标点时调用（同步内部阻尼目标）
+   */
+  setTarget(x: number, y: number, z: number): this {
+    vec3.set(x, y, z, this.target);
+    vec3.set(x, y, z, this.targetPan);
+    return this;
+  }
+
+  /**
+   * 响应鼠标左键拖拽旋转
    */
   onRotate(dx: number, dy: number): void {
     this.targetYaw -= dx * this.rotateSpeed;
@@ -101,10 +89,9 @@ export class OrbitControls {
   }
 
   /**
-   * 响应鼠标滚轮缩放（传入主线程的 wheel event.deltaY）
+   * 响应鼠标滚轮缩放
    */
   onZoom(deltaY: number): void {
-    // 按当前距离的百分比缩放，离得远时缩放快，贴近物体时缩放细腻
     const scale = 1 + deltaY * this.zoomSpeed;
     this.targetRadius = Math.max(
       this.minRadius,
@@ -113,32 +100,74 @@ export class OrbitControls {
   }
 
   /**
-   * 每帧渲染前调用：应用阻尼插值，并将球坐标写回 Camera
+   * 响应鼠标右键拖拽平移（沿着相机当前的局部右方向与上方向平移观察中心）
+   */
+  onPan(dx: number, dy: number): void {
+    // 1. 直接从相机世界矩阵的第 0 列提取相机右方向 (Right)，第 1 列提取相机上方向 (Up)
+    // 注：由于 camera 使用了 lookAt，需根据当前 viewMatrix 的第 0 行和第 1 行提取屏幕水平/垂直基向量最精准
+    const m = this.camera.viewMatrix;
+    const rightX = m.at(0) ?? 1;
+    const rightY = m.at(4) ?? 0;
+    const rightZ = m.at(8) ?? 0;
+
+    const upX = m.at(1) ?? 0;
+    const upY = m.at(5) ?? 1;
+    const upZ = m.at(9) ?? 0;
+
+    // 2. 平移距离与当前观察距离 radius 成正比，保证远近手感一致
+    const factor = this.targetRadius * this.panSpeed;
+    const moveX = (-dx * rightX + dy * upX) * factor;
+    const moveY = (-dx * rightY + dy * upY) * factor;
+    const moveZ = (-dx * rightZ + dy * upZ) * factor;
+
+    const curTx = this.targetPan.at(0) ?? 0;
+    const curTy = this.targetPan.at(1) ?? 0;
+    const curTz = this.targetPan.at(2) ?? 0;
+
+    vec3.set(curTx + moveX, curTy + moveY, curTz + moveZ, this.targetPan);
+  }
+
+  /**
+   * 每帧渲染前调用：应用阻尼插值并更新相机位置与朝向
    */
   update(): void {
     if (this.enableDamping) {
       this.yaw += (this.targetYaw - this.yaw) * this.dampingFactor;
       this.pitch += (this.targetPitch - this.pitch) * this.dampingFactor;
       this.radius += (this.targetRadius - this.radius) * this.dampingFactor;
+
+      const tx = this.target.at(0) ?? 0;
+      const ty = this.target.at(1) ?? 0;
+      const tz = this.target.at(2) ?? 0;
+
+      const ptx = this.targetPan.at(0) ?? 0;
+      const pty = this.targetPan.at(1) ?? 0;
+      const ptz = this.targetPan.at(2) ?? 0;
+
+      vec3.set(
+        tx + (ptx - tx) * this.dampingFactor,
+        ty + (pty - ty) * this.dampingFactor,
+        tz + (ptz - tz) * this.dampingFactor,
+        this.target,
+      );
     } else {
       this.yaw = this.targetYaw;
       this.pitch = this.targetPitch;
       this.radius = this.targetRadius;
+      vec3.copy(this.targetPan, this.target);
     }
 
-    // 核心球坐标转笛卡尔直角坐标公式
-    //2 球坐标转相对偏移量（算出相机相对于目标点的 (offsetX, offsetY, offsetZ)）
     const cosPitch = Math.cos(this.pitch);
-    const offsetX = Math.sin(this.yaw) * cosPitch * this.radius; //左右偏移
-    const offsetY = Math.sin(this.pitch) * this.radius; //上下偏移
-    const offsetZ = Math.cos(this.yaw) * cosPitch * this.radius; //前后偏移
+    const offsetX = Math.sin(this.yaw) * cosPitch * this.radius;
+    const offsetY = Math.sin(this.pitch) * this.radius;
+    const offsetZ = Math.cos(this.yaw) * cosPitch * this.radius;
 
-    //3：加上观察中心点 target（得到相机最终的世界坐标）
-    const tx = this.target.at(0) ?? 0;
-    const ty = this.target.at(1) ?? 0;
-    const tz = this.target.at(2) ?? 0;
+    const finalTx = this.target.at(0) ?? 0;
+    const finalTy = this.target.at(1) ?? 0;
+    const finalTz = this.target.at(2) ?? 0;
+
     this.camera
-      .setPosition(tx + offsetX, ty + offsetY, tz + offsetZ)
-      .lookAt(tx, ty, tz);
+      .setPosition(finalTx + offsetX, finalTy + offsetY, finalTz + offsetZ)
+      .lookAt(finalTx, finalTy, finalTz);
   }
 }

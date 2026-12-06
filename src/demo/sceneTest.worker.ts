@@ -49,7 +49,7 @@ async function initScene(
   // 4. 创建共享几何体与程序化纹理
   const boxGeo = Geometry.createBox(gpu.device, 1, 1, 1);
   // const gridTex = await createGridTexture(gpu.device);
-  const gridTex = await createLabeledUVTexture(gpu.device);
+  const gridTex = await createGridTexture(gpu.device);
 
   // 5. 构建场景层级：太阳 -> 地球轨道节点 -> 地球 -> 月球
   const sunMat = new BasicMaterial({
@@ -90,6 +90,13 @@ async function initScene(
     earth.setRotation(t * 1.2, t * 1.5, 0);
     moon.setRotation(0, t * 2.0, 0);
 
+    // 循环中同步点光源位置
+    renderer.lightPosition.set([
+      sun.worldMatrix.at(12) ?? 0,
+      sun.worldMatrix.at(13) ?? 0,
+      sun.worldMatrix.at(14) ?? 0,
+    ]);
+
     // 更新阻尼轨道相机
     controls.update();
 
@@ -102,45 +109,14 @@ async function initScene(
   requestAnimationFrame(animate);
 }
 
-// async function createGridTexture(device: GPUDevice): Promise<Texture2D> {
-//   const off = new OffscreenCanvas(128, 128);
-//   const ctx = off.getContext("2d")!;
-//   ctx.fillStyle = "#ffffff";
-//   ctx.fillRect(0, 0, 128, 128);
-//   ctx.strokeStyle = "#78909c";
-//   ctx.lineWidth = 6;
-//   ctx.strokeRect(3, 3, 122, 122);
-
-//   const bitmap = await createImageBitmap(off);
-//   const tex = Texture2D.fromImageBitmap(device, bitmap, {
-//     generateMipmaps: true,
-//   });
-//   bitmap.close();
-//   return tex;
-// }
-
-// 1. 生成一张带有明确方向文字的测试贴图（一眼看出有没有倒立或拉伸）
-async function createLabeledUVTexture(device: GPUDevice): Promise<Texture2D> {
-  const off = new OffscreenCanvas(256, 256);
+async function createGridTexture(device: GPUDevice): Promise<Texture2D> {
+  const off = new OffscreenCanvas(128, 128);
   const ctx = off.getContext("2d")!;
-
-  // 四象限不同底色（左上红、右上绿、左下蓝、右下黄）
-  ctx.fillStyle = "#ff5252";
-  ctx.fillRect(0, 0, 128, 128); // 左上 (0, 0)
-  ctx.fillStyle = "#69f0ae";
-  ctx.fillRect(128, 0, 128, 128); // 右上 (1, 0)
-  ctx.fillStyle = "#448aff";
-  ctx.fillRect(0, 128, 128, 128); // 左下 (0, 1)
-  ctx.fillStyle = "#ffd740";
-  ctx.fillRect(128, 128, 128, 128); // 右下 (1, 1)
-
-  // 写上坐标文字，彻底消除抽象感
-  ctx.fillStyle = "#000000";
-  ctx.font = "bold 20px sans-serif";
-  ctx.fillText("左上 (0,0)", 16, 40);
-  ctx.fillText("右上 (1,0)", 140, 40);
-  ctx.fillText("左下 (0,1)", 16, 220);
-  ctx.fillText("右下 (1,1)", 140, 220);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = "#78909c";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, 122, 122);
 
   const bitmap = await createImageBitmap(off);
   const tex = Texture2D.fromImageBitmap(device, bitmap, {
@@ -149,3 +125,34 @@ async function createLabeledUVTexture(device: GPUDevice): Promise<Texture2D> {
   bitmap.close();
   return tex;
 }
+
+// 1. 生成一张带有明确方向文字的测试贴图（一眼看出有没有倒立或拉伸）
+// async function createLabeledUVTexture(device: GPUDevice): Promise<Texture2D> {
+//   const off = new OffscreenCanvas(256, 256);
+//   const ctx = off.getContext("2d")!;
+
+//   // 四象限不同底色（左上红、右上绿、左下蓝、右下黄）
+//   ctx.fillStyle = "#ff5252";
+//   ctx.fillRect(0, 0, 128, 128); // 左上 (0, 0)
+//   ctx.fillStyle = "#69f0ae";
+//   ctx.fillRect(128, 0, 128, 128); // 右上 (1, 0)
+//   ctx.fillStyle = "#448aff";
+//   ctx.fillRect(0, 128, 128, 128); // 左下 (0, 1)
+//   ctx.fillStyle = "#ffd740";
+//   ctx.fillRect(128, 128, 128, 128); // 右下 (1, 1)
+
+//   // 写上坐标文字，彻底消除抽象感
+//   ctx.fillStyle = "#000000";
+//   ctx.font = "bold 20px sans-serif";
+//   ctx.fillText("左上 (0,0)", 16, 40);
+//   ctx.fillText("右上 (1,0)", 140, 40);
+//   ctx.fillText("左下 (0,1)", 16, 220);
+//   ctx.fillText("右下 (1,1)", 140, 220);
+
+//   const bitmap = await createImageBitmap(off);
+//   const tex = Texture2D.fromImageBitmap(device, bitmap, {
+//     generateMipmaps: true,
+//   });
+//   bitmap.close();
+//   return tex;
+// }
