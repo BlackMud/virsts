@@ -49,9 +49,13 @@ async function initScene(
   const scene = new Node3D();
 
   // 创建太阳点光源并加入渲染器
-  const sunLight = new PointLight([0, 0, 0], [1.0, 0.9, 0.7], 3.0);
+  const sunLight = new PointLight([0, 0, 0], [1.0, 0.85, 0.3], 3.0);
   renderer.addPointLight(sunLight);
 
+  // 1. 关掉多余的全局平行光（让太阳点光源成为唯一的主光源）
+  renderer.directionalLight.intensity = 0.0;
+  // 2. 适当压低环境光（让背对太阳的一面进入深邃黑夜）
+  renderer.ambientIntensity = 0.05;
   // 3. 初始化透视相机与轨道控制器
   camera = new PerspectiveCamera(55, gpu.aspect, 0.1, 100);
   camera.setPosition(0, 4.5, 9.0).lookAt(0, 0, 0);

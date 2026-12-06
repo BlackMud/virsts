@@ -108,7 +108,7 @@ export class BasicMaterial extends Material {
    * 动态修改材质颜色
    */
   setColor(r: number, g: number, b: number, a = 1): this {
-    this.color = new Array(r, g, b, a) as [number, number, number, number];
+    this.color = [r, g, b, a];
     this.isDirty = true;
     return this;
   }
@@ -232,8 +232,14 @@ export class LambertMaterial extends Material {
   private static readonly shaderCode = /* wgsl */ `
     struct FrameUniforms {
       viewProj: mat4x4<f32>,
-      lightPosAndIntensity: vec4<f32>, // xyz = 点光源世界坐标, w = 亮度强度
-      lightColorAndAmbient: vec4<f32>, // rgb = 点光源颜色, w = 环境光强度
+      cameraPosAndLightCount: vec4<f32>,
+      dirLightDirAndIntensity: vec4<f32>,
+      dirLightColorAndAmbient: vec4<f32>,
+    };
+
+    struct PointLight {
+      posAndIntensity: vec4<f32>,
+      colorAndPad: vec4<f32>,
     };
 
     struct MaterialUniforms {
@@ -241,6 +247,7 @@ export class LambertMaterial extends Material {
     };
 
     @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+    @group(0) @binding(1) var<storage, read> pointLights: array<PointLight>;
 
     @group(1) @binding(0) var<uniform> mat: MaterialUniforms;
     @group(1) @binding(1) var baseSampler: sampler;
@@ -280,26 +287,30 @@ export class LambertMaterial extends Material {
     fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       let texColor = textureSample(baseMap, baseSampler, in.uv);
       let albedo = texColor * mat.baseColor;
-
-      // 计算从当前像素指向点光源的向量与距离
-      let lightVec = frame.lightPosAndIntensity.xyz - in.worldPos;
-      let dist = length(lightVec);
-      let L = lightVec / max(dist, 0.0001);
       let N = normalize(in.worldNormal);
 
-      // 朗伯漫反射余弦因子
-      let diff = max(dot(N, L), 0.0);
+      // 1. 环境光
+      let ambient = frame.dirLightColorAndAmbient.w;
+      var totalLight = albedo.rgb * ambient;
 
-      // 点光源距离衰减
-      let intensity = frame.lightPosAndIntensity.w;
-      let attenuation = intensity / (1.0 + 0.08 * dist + 0.02 * dist * dist);
+      // 2. 平行光漫反射
+      let dirL = normalize(frame.dirLightDirAndIntensity.xyz);
+      let dirDiff = max(dot(N, dirL), 0.0);
+      totalLight += albedo.rgb * frame.dirLightColorAndAmbient.rgb * frame.dirLightDirAndIntensity.w * dirDiff;
 
-      // 环境光 + 点光源照度合成
-      let ambient = frame.lightColorAndAmbient.w;
-      let lightColor = frame.lightColorAndAmbient.rgb;
-      let finalRgb = albedo.rgb * (ambient + lightColor * diff * attenuation);
+      // 3. 循环累加所有点光源漫反射
+      let lightCount = u32(frame.cameraPosAndLightCount.w);
+      for (var i = 0u; i < lightCount; i = i + 1u) {
+        let light = pointLights[i];
+        let lightVec = light.posAndIntensity.xyz - in.worldPos;
+        let dist = length(lightVec);
+        let L = lightVec / max(dist, 0.0001);
+        let diff = max(dot(N, L), 0.0);
+        let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
+        totalLight += albedo.rgb * light.colorAndPad.rgb * diff * attenuation;
+      }
 
-      return vec4<f32>(finalRgb, albedo.a);
+      return vec4<f32>(totalLight, albedo.a);
     }
   `;
 
@@ -357,9 +368,11 @@ export class LambertMaterial extends Material {
     if (!this.uniformBuffer) {
       this.uniformBuffer = new UniformBuffer(device, 4, "LambertMaterial UBO");
     }
+
     if (this.isDirty || !this.bindGroup) {
       this.uniformBuffer.set(this.color, 0);
       this.uniformBuffer.upload();
+
       let activeTex = this.map;
       if (!activeTex) {
         if (!this.ownedFallbackTex) {
@@ -367,6 +380,7 @@ export class LambertMaterial extends Material {
         }
         activeTex = this.ownedFallbackTex;
       }
+
       this.bindGroup = device.createBindGroup({
         label: "LambertMaterial bindGroup",
         layout: this.getBindGroupLayout(device),
@@ -376,10 +390,13 @@ export class LambertMaterial extends Material {
           { binding: 2, resource: activeTex.view },
         ],
       });
+
       this.isDirty = false;
     }
+
     return this.bindGroup;
   }
+
   override destroy(): void {
     this.uniformBuffer?.destroy();
     this.ownedFallbackTex?.destroy();
@@ -414,9 +431,14 @@ export class PhongMaterial extends Material {
   private static readonly shaderCode = /* wgsl */ `
     struct FrameUniforms {
       viewProj: mat4x4<f32>,
-      lightPosAndIntensity: vec4<f32>, // xyz = 点光源坐标, w = 亮度强度
-      lightColorAndAmbient: vec4<f32>, // rgb = 光源颜色, w = 环境光强度
-      cameraPos: vec4<f32>,            // xyz = 相机世界坐标
+      cameraPosAndLightCount: vec4<f32>, // xyz = 相机世界坐标, w = 点光源数量
+      dirLightDirAndIntensity: vec4<f32>, // xyz = 平行光方向, w = 平行光强度
+      dirLightColorAndAmbient: vec4<f32>, // rgb = 平行光颜色, w = 环境光强度
+    };
+
+    struct PointLight {
+      posAndIntensity: vec4<f32>, // xyz = 点光源世界坐标, w = 强度
+      colorAndPad: vec4<f32>,     // rgb = 点光源颜色
     };
 
     struct MaterialUniforms {
@@ -425,6 +447,7 @@ export class PhongMaterial extends Material {
     };
 
     @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+    @group(0) @binding(1) var<storage, read> pointLights: array<PointLight>;
 
     @group(1) @binding(0) var<uniform> mat: MaterialUniforms;
     @group(1) @binding(1) var baseSampler: sampler;
@@ -460,45 +483,59 @@ export class PhongMaterial extends Material {
       return out;
     }
 
+    // 封装统一的光照计算函数（同时适用于平行光与每个点光源）
+    fn calcBlinnPhong(
+      N: vec3<f32>,
+      V: vec3<f32>,
+      L: vec3<f32>,
+      radiance: vec3<f32>,
+      albedo: vec3<f32>,
+      shininess: f32,
+      specStrength: f32
+    ) -> vec3<f32> {
+      let diff = max(dot(N, L), 0.0);
+      if (diff <= 0.0) {
+        return vec3<f32>(0.0);
+      }
+      let H = normalize(L + V);
+      let spec = pow(max(dot(N, H), 0.0), shininess) * specStrength;
+      return (albedo * diff + vec3<f32>(spec)) * radiance;
+    }
+
     @fragment
     fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       let texColor = textureSample(baseMap, baseSampler, in.uv);
       let albedo = texColor * mat.baseColor;
 
-      // 1. 准备法线 N、光线方向 L、视线方向 V
       let N = normalize(in.worldNormal);
-      let lightVec = frame.lightPosAndIntensity.xyz - in.worldPos;
-      let dist = length(lightVec);
-      let L = lightVec / max(dist, 0.0001);
-      let V = normalize(frame.cameraPos.xyz - in.worldPos);
-
-      // 2. 距离衰减
-      let intensity = frame.lightPosAndIntensity.w;
-      let attenuation = intensity / (1.0 + 0.08 * dist + 0.02 * dist * dist);
-
-      // 3. 朗伯漫反射项 (Diffuse)
-      let diff = max(dot(N, L), 0.0);
-
-      // 4. Blinn-Phong 半程向量镜面高光项 (Specular)
-      let H = normalize(L + V);
+      let V = normalize(frame.cameraPosAndLightCount.xyz - in.worldPos);
       let shininess = max(mat.specularParams.x, 1.0);
       let specStrength = mat.specularParams.y;
-      // 只有当表面朝向光源 (diff > 0) 时才产生高光，防止背光面漏光
-      var spec = 0.0;
-      if (diff > 0.0) {
-        spec = pow(max(dot(N, H), 0.0), shininess) * specStrength;
+
+      // 1. 环境光基础底色
+      let ambient = frame.dirLightColorAndAmbient.w;
+      var totalLight = albedo.rgb * ambient;
+
+      // 2. 累加全局平行光（Directional Light）
+      let dirL = normalize(frame.dirLightDirAndIntensity.xyz);
+      let dirRadiance = frame.dirLightColorAndAmbient.rgb * frame.dirLightDirAndIntensity.w;
+      totalLight += calcBlinnPhong(N, V, dirL, dirRadiance, albedo.rgb, shininess, specStrength);
+
+      // 3. 循环累加所有动态点光源（Point Lights Array）
+      let lightCount = u32(frame.cameraPosAndLightCount.w);
+      for (var i = 0u; i < lightCount; i = i + 1u) {
+        let light = pointLights[i];
+        let lightVec = light.posAndIntensity.xyz - in.worldPos;
+        let dist = length(lightVec);
+        let L = lightVec / max(dist, 0.0001);
+        let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
+        let radiance = light.colorAndPad.rgb * attenuation;
+        totalLight += calcBlinnPhong(N, V, L, radiance, albedo.rgb, shininess, specStrength);
       }
 
-      // 5. 最终颜色合成：环境光 + 漫反射 + 白色高光亮斑
-      let ambient = frame.lightColorAndAmbient.w;
-      let lightColor = frame.lightColorAndAmbient.rgb;
-
-      let ambientPart = albedo.rgb * ambient;
-      let diffusePart = albedo.rgb * lightColor * diff * attenuation;
-      let specularPart = lightColor * spec * attenuation;
-
-      return vec4<f32>(ambientPart + diffusePart + specularPart, albedo.a);
+      return vec4<f32>(totalLight, albedo.a);
     }
+
   `;
 
   constructor(options: PhongMaterialOptions = {}) {
