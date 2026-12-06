@@ -99,7 +99,7 @@ export class GLTFLoader {
    * @param buffer - GLB 文件的 ArrayBuffer
    * @throws 如果 GLB 文件无效或缺少必要的数据块
    */
-  async parseGLB(buffer: ArrayBuffer): Promise<Node3D> {
+  public async parseGLB(buffer: ArrayBuffer): Promise<Node3D> {
     const view = new DataView(buffer);
 
     const magic = view.getUint32(0, true);
