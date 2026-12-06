@@ -4,7 +4,11 @@ import { Texture2D } from "../core/Texture";
 import { Node3D } from "../scene/Node3D";
 import { PerspectiveCamera } from "../scene/Camera";
 import { Geometry } from "../scene/Geometry";
-import { BasicMaterial, LambertMaterial } from "../scene/Material";
+import {
+  BasicMaterial,
+  LambertMaterial,
+  PhongMaterial,
+} from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
 import { ForwardRenderer } from "../renderer/ForwardRenderer";
 import { OrbitControls } from "../controls/OrbitControls";
@@ -49,34 +53,39 @@ async function initScene(
   controls = new OrbitControls(camera);
 
   // 4. 创建共享几何体与程序化纹理
-  const boxGeo = Geometry.createBox(gpu.device, 1, 1, 1);
+  // const boxGeo = Geometry.createBox(gpu.device, 1, 1, 1);
   // const gridTex = await createGridTexture(gpu.device);
   const gridTex = await createGridTexture(gpu.device);
 
-  // 5. 构建场景层级：太阳 -> 地球轨道节点 -> 地球 -> 月球
+  // 1. 创建高精度共享球体几何体（太阳、地球、月球共用同一份顶点缓冲！）
+  const sphereGeo = Geometry.createSphere(gpu.device, 0.5, 48, 32);
+
+  // 2. 太阳（自发光 BasicMaterial）
   const sunMat = new BasicMaterial({
     color: [1.0, 0.85, 0.3, 1.0],
     map: gridTex,
   });
-  const sun = new Mesh(boxGeo, sunMat).setScale(1.6, 1.6, 1.6);
+  const sun = new Mesh(sphereGeo, sunMat).setScale(1.8, 1.8, 1.8);
   scene.add(sun);
 
   const earthOrbit = new Node3D();
   sun.add(earthOrbit);
 
-  // 地球材质
-  const earthMat = new LambertMaterial({
-    color: [0.25, 0.65, 1.0, 1.0],
+  // 3. 地球（光滑海洋质感 PhongMaterial，呈现耀眼的圆形高光弧度！）
+  const earthMat = new PhongMaterial({
+    color: [0.2, 0.6, 1.0, 1.0],
     map: gridTex,
+    shininess: 64,
+    specularStrength: 1.2,
   });
-  const earth = new Mesh(boxGeo, earthMat)
-    .setPosition(2.6, 0, 0)
-    .setScale(0.55, 0.55, 0.55);
+  const earth = new Mesh(sphereGeo, earthMat)
+    .setPosition(2.8, 0, 0)
+    .setScale(0.65, 0.65, 0.65);
   earthOrbit.add(earth);
 
-  // 月球材质
-  const moonMat = new LambertMaterial({ color: [0.88, 0.88, 0.92, 1.0] });
-  const moon = new Mesh(boxGeo, moonMat)
+  // 4. 月球（哑光岩石质感 LambertMaterial，无高光亮斑）
+  const moonMat = new LambertMaterial({ color: [0.85, 0.85, 0.9, 1.0] });
+  const moon = new Mesh(sphereGeo, moonMat)
     .setPosition(1.8, 0, 0)
     .setScale(0.35, 0.35, 0.35);
   earth.add(moon);
