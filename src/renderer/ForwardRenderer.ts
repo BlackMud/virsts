@@ -43,9 +43,10 @@ export class ForwardRenderer {
     // [0..15]: viewProj (mat4x4)
     // [16..19]: lightPosition.xyz + lightIntensity
     // [20..23]: lightColor.rgb + ambientIntensity
+    // [24..27]: cameraPos.xyz + padding (1 float)
     this.frameUBO = new UniformBuffer(
       this.device,
-      24,
+      28,
       "ForwardRenderer Frame UBO",
     );
 
@@ -79,7 +80,7 @@ export class ForwardRenderer {
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
 
-    // 1. 写入相机矩阵与点光源数据
+    // 1. 写入相机矩阵、点光源数据与世界坐标
     this.frameUBO.set(camera.viewProjectionMatrix, 0);
     this.frameUBO.set(
       [
@@ -98,6 +99,16 @@ export class ForwardRenderer {
         0.15, // 环境光强度（背光面保留微弱基础亮度）
       ],
       20,
+    );
+
+    this.frameUBO.set(
+      [
+        camera.worldMatrix.at(12) ?? 0,
+        camera.worldMatrix.at(13) ?? 0,
+        camera.worldMatrix.at(14) ?? 0,
+        0,
+      ],
+      24,
     );
     this.frameUBO.upload();
 
