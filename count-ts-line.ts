@@ -34,6 +34,9 @@ function getAllTsFiles(dirPath: string, arrayOfFiles: string[] = []): string[] {
 
 /**
  * 统计单个文件的有效代码行数
+ *
+ * @param filePath - 要统计的文件路径
+ * @returns 有效代码行数  
  */
 function countValidLines(filePath: string): number {
   const content: string = fs.readFileSync(filePath, "utf-8");
