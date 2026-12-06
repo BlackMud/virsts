@@ -1,0 +1,326 @@
+import {
+  VertexBuffer,
+  IndexBuffer,
+  type IVertexBuffer,
+  type IIndexBuffer,
+} from "../core/buffer";
+
+/**
+ * 引擎标准顶点属性端口规范（与 WGSL @location 一一对应）
+ */
+export const ATTRIBUTE_LOCATIONS: Record<string, number> = {
+  position: 0,
+  normal: 1,
+  uv: 2,
+  color: 3,
+};
+
+/**
+ * 顶点属性条目，封装顶点属性和索引缓冲的管理
+ * 因为 Geometry 采用分缓冲存储（SoA）模式，每个顶点属性都对应一个独立的 GPUBuffer
+ * 支持按属性名设置顶点数据，自动生成 GPUBuffer 并维护布局信息
+ * 适用于渲染管线中需要绑定顶点缓冲和索引缓冲的场景
+ * @param name 顶点属性名（如 "position" | "normal" | "uv" | "color"）
+ * @param slot 顶点属性槽位编号（对应 setVertexBuffer 的 slot）
+ * @param shaderLocation 对应 WGSL @location 编号
+ * @param itemSize 每个顶点的 float 分量数量（如 vec3 为 3，vec2 为 2）
+ * @param buffer 顶点缓冲对象（实现 IVertexBuffer 接口）
+ * @param layout 顶点缓冲布局信息（GPUVertexBufferLayout）  
+ */
+export interface VertexAttributeEntry {
+  name: string;
+  slot: number;
+  shaderLocation: number;
+  itemSize: number;
+  buffer: IVertexBuffer;
+  layout: GPUVertexBufferLayout;
+}
+
+export class Geometry {
+  private readonly device: GPUDevice;
+  private readonly attributes = new Map<string, VertexAttributeEntry>();
+  private indexBuffer: IIndexBuffer | null = null;
+  private cachedLayouts: GPUVertexBufferLayout[] = [];
+  private isLayoutDirty = true;
+
+  constructor(device: GPUDevice) {
+    this.device = device;
+  }
+
+  /**
+   * 设置或替换某个顶点属性（采用分缓冲存储 SoA 模式）
+   *
+   * @param name 属性名（如 "position" | "normal" | "uv"）
+   * @param data 扁平化的 Float32Array
+   * @param itemSize 每个顶点的分量数（vec3 填 3，vec2 填 2）
+   * @param customLocation 可选：自定义 @location 编号（默认按标准表自动映射）
+   * @throws {Error} 如果属性名未知且未提供 customLocation
+   * @returns this
+   * @example
+   * ```
+   * geometry.setAttribute("position", positions, 3);
+   * geometry.setAttribute("normal", normals, 3);
+   * ```
+   */
+  setAttribute(
+    name: string,
+    data: Float32Array,
+    itemSize: number,
+    customLocation?: number,
+  ): this {
+    const shaderLocation = customLocation ?? ATTRIBUTE_LOCATIONS[name];
+    if (shaderLocation === undefined) {
+      throw new Error(`未知的顶点属性 "${name}"，请传入 customLocation`);
+    }
+
+    const arrayStride = itemSize * 4;
+    const format: GPUVertexFormat =
+      itemSize === 1 ? "float32" : (`float32x${itemSize}` as GPUVertexFormat);
+
+    // 如果已存在同名属性，复用其槽位编号并销毁旧缓冲
+    const existing = this.attributes.get(name);
+    const slot = existing ? existing.slot : this.attributes.size;
+    if (existing) {
+      existing.buffer.destroy();
+    }
+
+    const buffer = new VertexBuffer(
+      this.device,
+      data,
+      arrayStride,
+      `geometry_${name}`,
+    );
+
+    const layout: GPUVertexBufferLayout = {
+      arrayStride,
+      stepMode: "vertex",
+      attributes: [
+        {
+          shaderLocation,
+          offset: 0,
+          format,
+        },
+      ],
+    };
+
+    this.attributes.set(name, {
+      name,
+      slot,
+      shaderLocation,
+      itemSize,
+      buffer,
+      layout,
+    });
+
+    this.isLayoutDirty = true;
+    return this;
+  }
+
+  /**
+   * 原地更新已有属性的数据（适合动态形变网格，不重建 GPUBuffer）
+   *
+   * @param name - 属性名
+   * @param data - 新的属性数据
+   * @throws {Error} 如果属性不存在或不是 VertexBuffer
+   */
+  updateAttribute(name: string, data: Float32Array): void {
+    const entry = this.attributes.get(name);
+    if (!entry) {
+      throw new Error(`无法更新不存在的属性: ${name}`);
+    }
+    if (entry.buffer instanceof VertexBuffer) {
+      entry.buffer.write(data);
+    }
+  }
+
+  /**
+   * 设置索引缓冲（支持 Uint16Array 或 Uint32Array）
+   *
+   * @param indices - 索引数据
+   * @returns this
+   */
+  setIndex(indices: Uint16Array | Uint32Array): this {
+    if (this.indexBuffer) {
+      this.indexBuffer.destroy();
+    }
+    this.indexBuffer = new IndexBuffer(this.device, indices, "geometry_index");
+    return this;
+  }
+
+  /**
+   * 获取供 PipelineCache 使用的顶点缓冲布局数组（按 slot 顺序排列）
+   */
+  getVertexBufferLayouts(): GPUVertexBufferLayout[] {
+    if (this.isLayoutDirty) {
+      const sorted = Array.from(this.attributes.values()).sort(
+        (a, b) => a.slot - b.slot,
+      );
+      this.cachedLayouts = sorted.map((item) => item.layout);
+      this.isLayoutDirty = false;
+    }
+    return this.cachedLayouts;
+  }
+
+  /**
+   * 在 RenderPass 中自动绑定所有属性槽位与索引缓冲
+   */
+  bind(pass: GPURenderPassEncoder): void {
+    for (const attr of this.attributes.values()) {
+      pass.setVertexBuffer(attr.slot, attr.buffer.rawBuffer);
+    }
+    if (this.indexBuffer) {
+      pass.setIndexBuffer(
+        this.indexBuffer.rawBuffer,
+        this.indexBuffer.indexFormat,
+      );
+    }
+  }
+
+  /**
+   * 执行绘制调用（自动区分索引绘制与非索引绘制，支持传入 firstInstance 索引模型矩阵）
+   */
+  draw(pass: GPURenderPassEncoder, instanceCount = 1, firstInstance = 0): void {
+    if (this.indexBuffer) {
+      pass.drawIndexed(
+        this.indexBuffer.indexCount,
+        instanceCount,
+        0,
+        0,
+        firstInstance,
+      );
+    } else {
+      const posAttr = this.attributes.get("position");
+      if (posAttr) {
+        pass.draw(posAttr.buffer.vertexCount, instanceCount, 0, firstInstance);
+      }
+    }
+  }
+
+  destroy(): void {
+    for (const attr of this.attributes.values()) {
+      attr.buffer.destroy();
+    }
+    this.attributes.clear();
+    this.indexBuffer?.destroy();
+    this.indexBuffer = null;
+  }
+
+  // ==========================================================================
+  // 内置基础几何体工厂方法
+  // ==========================================================================
+
+  /**
+   * 创建标准立方体（含 position, normal, uv）
+   */
+  static createBox(
+    device: GPUDevice,
+    width = 1,
+    height = 1,
+    depth = 1,
+  ): Geometry {
+    const hw = width * 0.5;
+    const hh = height * 0.5;
+    const hd = depth * 0.5;
+
+    // prettier-ignore
+    const positions = new Float32Array([
+      // 前 (+Z)
+      -hw, -hh,  hd,   hw, -hh,  hd,   hw,  hh,  hd,  -hw,  hh,  hd,
+      // 后 (-Z)
+       hw, -hh, -hd,  -hw, -hh, -hd,  -hw,  hh, -hd,   hw,  hh, -hd,
+      // 上 (+Y)
+      -hw,  hh,  hd,   hw,  hh,  hd,   hw,  hh, -hd,  -hw,  hh, -hd,
+      // 下 (-Y)
+      -hw, -hh, -hd,   hw, -hh, -hd,   hw, -hh,  hd,  -hw, -hh,  hd,
+      // 右 (+X)
+       hw, -hh,  hd,   hw, -hh, -hd,   hw,  hh, -hd,   hw,  hh,  hd,
+      // 左 (-X)
+      -hw, -hh, -hd,  -hw, -hh,  hd,  -hw,  hh,  hd,  -hw,  hh, -hd,
+    ]);
+
+    // prettier-ignore
+    const normals = new Float32Array([
+       0,  0,  1,   0,  0,  1,   0,  0,  1,   0,  0,  1,
+       0,  0, -1,   0,  0, -1,   0,  0, -1,   0,  0, -1,
+       0,  1,  0,   0,  1,  0,   0,  1,  0,   0,  1,  0,
+       0, -1,  0,   0, -1,  0,   0, -1,  0,   0, -1,  0,
+       1,  0,  0,   1,  0,  0,   1,  0,  0,   1,  0,  0,
+      -1,  0,  0,  -1,  0,  0,  -1,  0,  0,  -1,  0,  0,
+    ]);
+
+    // prettier-ignore
+    // const uvs = new Float32Array([
+    //   0, 1,  1, 1,  1, 0,  0, 0,
+    //   0, 1,  1, 1,  1, 0,  0, 0,
+    //   0, 1,  1, 1,  1, 0,  0, 0,
+    //   0, 1,  1, 1,  1, 0,  0, 0,
+    //   0, 1,  1, 1,  1, 0,  0, 0,
+    //   0, 1,  1, 1,  1, 0,  0, 0,
+    // ]);
+
+    const uvs = new Float32Array([
+      0, 1,  1, 1,  1, 0,  0, 0,
+      0, 1,  1, 1,  1, 0,  0, 0,
+      0, 1,  1, 1,  1, 0,  0, 0,
+      0, 1,  1, 1,  1, 0,  0, 0,
+      0, 1,  1, 1,  1, 0,  0, 0,
+      0, 1,  1, 1,  1, 0,  0, 0,
+    ]);
+
+    // prettier-ignore
+    const indices = new Uint16Array([
+       0,  1,  2,   0,  2,  3,
+       4,  5,  6,   4,  6,  7,
+       8,  9, 10,   8, 10, 11,
+      12, 13, 14,  12, 14, 15,
+      16, 17, 18,  16, 18, 19,
+      20, 21, 22,  20, 22, 23,
+    ]);
+
+    return new Geometry(device)
+      .setAttribute("position", positions, 3)
+      .setAttribute("normal", normals, 3)
+      .setAttribute("uv", uvs, 2)
+      .setIndex(indices);
+  }
+
+  /**
+   * 创建 XZ 平面（默认朝向 +Y 轴，适合做地面）
+   */
+  static createPlane(device: GPUDevice, width = 1, depth = 1): Geometry {
+    const hw = width * 0.5;
+    const hd = depth * 0.5;
+
+    // prettier-ignore
+    const positions = new Float32Array([
+      -hw, 0,  hd,
+       hw, 0,  hd,
+       hw, 0, -hd,
+      -hw, 0, -hd,
+    ]);
+
+    // prettier-ignore
+    const normals = new Float32Array([
+      0, 1, 0,
+      0, 1, 0,
+      0, 1, 0,
+      0, 1, 0,
+    ]);
+
+    // prettier-ignore
+    const uvs = new Float32Array([
+      0, 1,
+      1, 1,
+      1, 0,
+      0, 0,
+    ]);
+
+    const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
+
+    return new Geometry(device)
+      .setAttribute("position", positions, 3)
+      .setAttribute("normal", normals, 3)
+      .setAttribute("uv", uvs, 2)
+      .setIndex(indices);
+  }
+}

@@ -1,0 +1,151 @@
+/// <reference lib="webworker" />
+import { GPUContext, type RenderCanvas } from "../core/GPUContext";
+import { Texture2D } from "../core/Texture";
+import { Node3D } from "../scene/Node3D";
+import { PerspectiveCamera } from "../scene/Camera";
+import { Geometry } from "../scene/Geometry";
+import { BasicMaterial, LambertMaterial } from "../scene/Material";
+import { Mesh } from "../scene/Mesh";
+import { ForwardRenderer } from "../renderer/ForwardRenderer";
+import { OrbitControls } from "../controls/OrbitControls";
+
+let gpu: GPUContext | null = null;
+let camera: PerspectiveCamera | null = null;
+let controls: OrbitControls | null = null;
+
+self.onmessage = async (e: MessageEvent) => {
+  const { type, canvas, width, height, dx, dy, deltaY } = e.data;
+  if (type === "init") {
+    await initScene(canvas as RenderCanvas, width, height);
+  } else if (type === "resize" && gpu && camera) {
+    gpu.resize(width, height);
+    camera.aspect = gpu.aspect;
+    camera.updateProjectionMatrix();
+  } else if (type === "orbit" && controls) {
+    controls.onRotate(dx, dy);
+  } else if (type === "zoom" && controls) {
+    controls.onZoom(deltaY);
+  }
+};
+
+async function initScene(
+  canvas: RenderCanvas,
+  width: number,
+  height: number,
+): Promise<void> {
+  // 1. 初始化底层 GPU 上下文
+  gpu = await GPUContext.create(canvas);
+  gpu.resize(width, height);
+
+  // 2. 初始化升级后的前向渲染器（Uniform 相机 + DynamicStorageBuffer 模型矩阵）
+  const renderer = new ForwardRenderer(gpu);
+  const scene = new Node3D();
+
+  // 3. 初始化透视相机与轨道控制器
+  camera = new PerspectiveCamera(55, gpu.aspect, 0.1, 100);
+  camera.setPosition(0, 4.5, 9.0).lookAt(0, 0, 0);
+  controls = new OrbitControls(camera);
+
+  // 4. 创建共享几何体与程序化纹理
+  const boxGeo = Geometry.createBox(gpu.device, 1, 1, 1);
+  // const gridTex = await createGridTexture(gpu.device);
+  const gridTex = await createLabeledUVTexture(gpu.device);
+
+  // 5. 构建场景层级：太阳 -> 地球轨道节点 -> 地球 -> 月球
+  const sunMat = new BasicMaterial({
+    color: [1.0, 0.85, 0.3, 1.0],
+    map: gridTex,
+  });
+  const sun = new Mesh(boxGeo, sunMat).setScale(1.6, 1.6, 1.6);
+  scene.add(sun);
+
+  const earthOrbit = new Node3D();
+  sun.add(earthOrbit);
+
+  // 地球材质
+  const earthMat = new LambertMaterial({
+    color: [0.25, 0.65, 1.0, 1.0],
+    map: gridTex,
+  });
+  const earth = new Mesh(boxGeo, earthMat)
+    .setPosition(2.6, 0, 0)
+    .setScale(0.55, 0.55, 0.55);
+  earthOrbit.add(earth);
+
+  // 月球材质
+  const moonMat = new LambertMaterial({ color: [0.88, 0.88, 0.92, 1.0] });
+  const moon = new Mesh(boxGeo, moonMat)
+    .setPosition(1.8, 0, 0)
+    .setScale(0.35, 0.35, 0.35);
+  earth.add(moon);
+
+  // 6. 渲染主循环
+  function animate(timeMs: number): void {
+    if (!gpu || !camera || !controls) return;
+    const t = timeMs * 0.001;
+
+    // 更新星球自转与公转
+    sun.setRotation(0, t * 0.4, 0);
+    earthOrbit.setRotation(0, t * 0.8, 0);
+    earth.setRotation(t * 1.2, t * 1.5, 0);
+    moon.setRotation(0, t * 2.0, 0);
+
+    // 更新阻尼轨道相机
+    controls.update();
+
+    // 一行代码完成全场景渲染
+    renderer.render(scene, camera);
+
+    requestAnimationFrame(animate);
+  }
+
+  requestAnimationFrame(animate);
+}
+
+// async function createGridTexture(device: GPUDevice): Promise<Texture2D> {
+//   const off = new OffscreenCanvas(128, 128);
+//   const ctx = off.getContext("2d")!;
+//   ctx.fillStyle = "#ffffff";
+//   ctx.fillRect(0, 0, 128, 128);
+//   ctx.strokeStyle = "#78909c";
+//   ctx.lineWidth = 6;
+//   ctx.strokeRect(3, 3, 122, 122);
+
+//   const bitmap = await createImageBitmap(off);
+//   const tex = Texture2D.fromImageBitmap(device, bitmap, {
+//     generateMipmaps: true,
+//   });
+//   bitmap.close();
+//   return tex;
+// }
+
+// 1. 生成一张带有明确方向文字的测试贴图（一眼看出有没有倒立或拉伸）
+async function createLabeledUVTexture(device: GPUDevice): Promise<Texture2D> {
+  const off = new OffscreenCanvas(256, 256);
+  const ctx = off.getContext("2d")!;
+
+  // 四象限不同底色（左上红、右上绿、左下蓝、右下黄）
+  ctx.fillStyle = "#ff5252";
+  ctx.fillRect(0, 0, 128, 128); // 左上 (0, 0)
+  ctx.fillStyle = "#69f0ae";
+  ctx.fillRect(128, 0, 128, 128); // 右上 (1, 0)
+  ctx.fillStyle = "#448aff";
+  ctx.fillRect(0, 128, 128, 128); // 左下 (0, 1)
+  ctx.fillStyle = "#ffd740";
+  ctx.fillRect(128, 128, 128, 128); // 右下 (1, 1)
+
+  // 写上坐标文字，彻底消除抽象感
+  ctx.fillStyle = "#000000";
+  ctx.font = "bold 20px sans-serif";
+  ctx.fillText("左上 (0,0)", 16, 40);
+  ctx.fillText("右上 (1,0)", 140, 40);
+  ctx.fillText("左下 (0,1)", 16, 220);
+  ctx.fillText("右下 (1,1)", 140, 220);
+
+  const bitmap = await createImageBitmap(off);
+  const tex = Texture2D.fromImageBitmap(device, bitmap, {
+    generateMipmaps: true,
+  });
+  bitmap.close();
+  return tex;
+}

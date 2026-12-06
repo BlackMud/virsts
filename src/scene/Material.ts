@@ -1,0 +1,388 @@
+import { UniformBuffer } from "../core/buffer";
+import { Texture2D } from "../core/Texture";
+
+// ============================================================================
+// 材质基类（定义管线状态与 @group(1) 材质资源契约）
+// ============================================================================
+export abstract class Material {
+  public name = ""; // 材质名称（可选，用于调试或查找）
+  public cullMode: GPUCullMode = "back"; // 剔除模式（back、front、none）
+  public depthWriteEnabled = true; // 是否启用深度写入（如果启用，transparent 会自动关闭）
+  public depthCompare: GPUCompareFunction = "less"; // 深度测试函数（less、less-equal、equal、greater 等）
+  public transparent = false; // 是否启用透明混合（如果启用，depthWriteEnabled 会自动关闭）
+
+  // 返回材质对应的 WGSL 着色器源码
+  abstract getShaderCode(): string;
+
+  // 获取或懒加载 @group(1) 的 BindGroupLayout（供 PipelineLayout 拼接使用）
+  abstract getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout;
+
+  // 获取或更新 @group(1) 的实际 BindGroup（RenderPass 绘制前调用）
+  abstract getBindGroup(device: GPUDevice): GPUBindGroup;
+
+  destroy(): void {}
+}
+
+// ============================================================================
+// 基础材质（支持纯色 + 纹理贴图，开箱即用）
+// ============================================================================
+export interface BasicMaterialOptions {
+  color?: [number, number, number, number];
+  map?: Texture2D | null;
+  cullMode?: GPUCullMode;
+  transparent?: boolean;
+}
+
+export class BasicMaterial extends Material {
+  // 材质参数：RGBA 颜色
+  public color: [number, number, number, number];
+  private map: Texture2D | null;
+  private ownedFallbackTex: Texture2D | null = null; // 如果用户没有设置贴图，内部按需创建 1x1 白色纹理
+
+  private uniformBuffer: UniformBuffer | null = null;
+  private bindGroup: GPUBindGroup | null = null;
+  private isDirty = true;
+
+  // 按 Device 缓存共享的 @group(1) 布局，避免重复创建
+  private static layoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
+
+  // 严格遵循引擎统一的 @group(0)/(1)/(2) 绑定规范与 @location(0)/(1)/(2) 顶点规范
+  private static readonly shaderCode = /* wgsl */ `
+    struct FrameUniforms {
+      viewProj: mat4x4<f32>,
+    };
+
+    struct MaterialUniforms {
+      baseColor: vec4<f32>,
+    };
+
+
+    @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+
+    @group(1) @binding(0) var<uniform> mat: MaterialUniforms;
+    @group(1) @binding(1) var baseSampler: sampler;
+    @group(1) @binding(2) var baseMap: texture_2d<f32>;
+
+    @group(2) @binding(0) var<storage, read> models: array<mat4x4<f32>>;
+
+    struct VertexInput {
+      @location(0) position: vec3<f32>,
+      @location(1) normal: vec3<f32>,
+      @location(2) uv: vec2<f32>,
+    };
+
+    struct VertexOutput {
+      @builtin(position) clipPos: vec4<f32>,
+      @location(0) uv: vec2<f32>,
+    };
+
+    @vertex
+    fn vs_main(in: VertexInput,@builtin(instance_index) instanceIdx: u32) -> VertexOutput {
+      var out: VertexOutput;
+      out.clipPos = frame.viewProj * models[instanceIdx] * vec4<f32>(in.position, 1.0);
+      out.uv = in.uv;
+      return out;
+    }
+
+    @fragment
+    fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+      let texColor = textureSample(baseMap, baseSampler, in.uv);
+      return texColor * mat.baseColor;
+    }
+  `;
+
+  constructor(options: BasicMaterialOptions = {}) {
+    super();
+    this.color = options.color
+      ? [options.color[0], options.color[1], options.color[2], options.color[3]]
+      : (new Array(1, 1, 1, 1) as [number, number, number, number]);
+    this.map = options.map ?? null;
+    if (options.cullMode !== undefined) this.cullMode = options.cullMode;
+    if (options.transparent !== undefined) {
+      this.transparent = options.transparent;
+      this.depthWriteEnabled = !options.transparent;
+    }
+  }
+
+  /**
+   * 动态修改材质颜色
+   */
+  setColor(r: number, g: number, b: number, a = 1): this {
+    this.color = new Array(r, g, b, a) as [number, number, number, number];
+    this.isDirty = true;
+    return this;
+  }
+
+  /**
+   * 动态替换纹理贴图（如异步贴图加载完成后调用）
+   */
+  setMap(texture: Texture2D | null): this {
+    this.map = texture;
+    this.isDirty = true;
+    return this;
+  }
+
+  /**
+   * 获取片元着色器代码（WGSL），供 PipelineCache 创建管线时使用
+   *
+   * @returns WGSL 代码字符串
+   */
+  getShaderCode(): string {
+    return BasicMaterial.shaderCode;
+  }
+
+  /**
+   * 获取或懒加载 @group(1) 的 BindGroupLayout（供 PipelineLayout 拼接使用）
+   *
+   * @param device - GPUDevice 对象
+   * @returns 返回 GPUBindGroupLayout 对象
+   */
+  getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
+    let layout = BasicMaterial.layoutCache.get(device);
+    if (!layout) {
+      layout = device.createBindGroupLayout({
+        label: "BasicMaterial @group(1) layout",
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            buffer: { type: "uniform" },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.FRAGMENT,
+            sampler: {},
+          },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: {},
+          },
+        ],
+      });
+      BasicMaterial.layoutCache.set(device, layout);
+    }
+    return layout;
+  }
+
+  /**
+   * 获取或更新 @group(1) 的实际 BindGroup（RenderPass 绘制前调用）
+   *
+   * @param device - GPUDevice 对象
+   * @returns 返回 GPUBindGroup 对象
+   */
+  getBindGroup(device: GPUDevice): GPUBindGroup {
+    if (!this.uniformBuffer) {
+      this.uniformBuffer = new UniformBuffer(device, 4, "BasicMaterial UBO");
+    }
+
+    if (this.isDirty || !this.bindGroup) {
+      // 更新颜色数据到 GPU
+      this.uniformBuffer.set(this.color, 0);
+      this.uniformBuffer.upload();
+
+      // 如果没有设置贴图，按需创建 1x1 白色默认贴图
+      let activeTex = this.map;
+      if (!activeTex) {
+        if (!this.ownedFallbackTex) {
+          this.ownedFallbackTex = Texture2D.createSolidColor(device);
+        }
+        activeTex = this.ownedFallbackTex;
+      }
+
+      this.bindGroup = device.createBindGroup({
+        label: "BasicMaterial bindGroup",
+        layout: this.getBindGroupLayout(device),
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuffer.buffer } },
+          { binding: 1, resource: activeTex.sampler },
+          { binding: 2, resource: activeTex.view },
+        ],
+      });
+
+      this.isDirty = false;
+    }
+
+    return this.bindGroup;
+  }
+
+  override destroy(): void {
+    this.uniformBuffer?.destroy();
+    this.ownedFallbackTex?.destroy();
+    this.uniformBuffer = null;
+    this.ownedFallbackTex = null;
+    this.bindGroup = null;
+  }
+}
+
+// ============================================================================
+// 朗伯漫反射光照材质（支持方向光受光面/背光面立体明暗 + 纹理贴图）
+// ============================================================================
+export class LambertMaterial extends Material {
+  public color: [number, number, number, number];
+  private map: Texture2D | null;
+  private ownedFallbackTex: Texture2D | null = null;
+
+  private uniformBuffer: UniformBuffer | null = null;
+  private bindGroup: GPUBindGroup | null = null;
+  private isDirty = true;
+
+  private static layoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
+
+  private static readonly shaderCode = /* wgsl */ `
+    struct FrameUniforms {
+      viewProj: mat4x4<f32>,
+      lightDir: vec4<f32>,
+      lightColorAndAmbient: vec4<f32>,
+    };
+
+    struct MaterialUniforms {
+      baseColor: vec4<f32>,
+    };
+
+    @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+
+    @group(1) @binding(0) var<uniform> mat: MaterialUniforms;
+    @group(1) @binding(1) var baseSampler: sampler;
+    @group(1) @binding(2) var baseMap: texture_2d<f32>;
+
+    @group(2) @binding(0) var<storage, read> models: array<mat4x4<f32>>;
+
+    struct VertexInput {
+      @location(0) position: vec3<f32>,
+      @location(1) normal: vec3<f32>,
+      @location(2) uv: vec2<f32>,
+    };
+
+    struct VertexOutput {
+      @builtin(position) clipPos: vec4<f32>,
+      @location(0) worldNormal: vec3<f32>,
+      @location(1) uv: vec2<f32>,
+    };
+
+    @vertex
+    fn vs_main(
+      in: VertexInput,
+      @builtin(instance_index) instanceIdx: u32
+    ) -> VertexOutput {
+      var out: VertexOutput;
+      let modelMatrix = models[instanceIdx];
+      out.clipPos = frame.viewProj * modelMatrix * vec4<f32>(in.position, 1.0);
+      // 法线是方向向量，w 分量填 0.0 避免受到模型平移影响
+      out.worldNormal = (modelMatrix * vec4<f32>(in.normal, 0.0)).xyz;
+      out.uv = in.uv;
+      return out;
+    }
+
+    @fragment
+    fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+      let texColor = textureSample(baseMap, baseSampler, in.uv);
+      let albedo = texColor * mat.baseColor;
+
+      // 1. 归一化插值后的世界法线与光线方向
+      let N = normalize(in.worldNormal);
+      let L = normalize(frame.lightDir.xyz);
+
+      // 2. 朗伯余弦定律计算漫反射强度（0.0 ~ 1.0）
+      let diff = max(dot(N, L), 0.0);
+
+      // 3. 合成环境光 + 方向光
+      let ambient = frame.lightColorAndAmbient.w;
+      let lightColor = frame.lightColorAndAmbient.rgb;
+      let finalRgb = albedo.rgb * (ambient + lightColor * diff);
+
+      return vec4<f32>(finalRgb, albedo.a);
+    }
+  `;
+
+  constructor(options: BasicMaterialOptions = {}) {
+    super();
+    this.name = "LambertPipeline";
+    this.color = options.color
+      ? ([...options.color] as [number, number, number, number])
+      : (new Array(1, 1, 1, 1) as [number, number, number, number]);
+    this.map = options.map ?? null;
+    if (options.cullMode !== undefined) this.cullMode = options.cullMode;
+    if (options.transparent !== undefined) {
+      this.transparent = options.transparent;
+      this.depthWriteEnabled = !options.transparent;
+    }
+  }
+
+  setColor(r: number, g: number, b: number, a = 1): this {
+    this.color = new Array(r, g, b, a) as [number, number, number, number];
+    this.isDirty = true;
+    return this;
+  }
+
+  setMap(texture: Texture2D | null): this {
+    this.map = texture;
+    this.isDirty = true;
+    return this;
+  }
+
+  getShaderCode(): string {
+    return LambertMaterial.shaderCode;
+  }
+
+  getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
+    let layout = LambertMaterial.layoutCache.get(device);
+    if (!layout) {
+      layout = device.createBindGroupLayout({
+        label: "LambertMaterial @group(1) layout",
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            buffer: { type: "uniform" },
+          },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+        ],
+      });
+      LambertMaterial.layoutCache.set(device, layout);
+    }
+    return layout;
+  }
+
+  getBindGroup(device: GPUDevice): GPUBindGroup {
+    if (!this.uniformBuffer) {
+      this.uniformBuffer = new UniformBuffer(device, 4, "LambertMaterial UBO");
+    }
+
+    if (this.isDirty || !this.bindGroup) {
+      this.uniformBuffer.set(this.color, 0);
+      this.uniformBuffer.upload();
+
+      let activeTex = this.map;
+      if (!activeTex) {
+        if (!this.ownedFallbackTex) {
+          this.ownedFallbackTex = Texture2D.createSolidColor(device);
+        }
+        activeTex = this.ownedFallbackTex;
+      }
+
+      this.bindGroup = device.createBindGroup({
+        label: "LambertMaterial bindGroup",
+        layout: this.getBindGroupLayout(device),
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuffer.buffer } },
+          { binding: 1, resource: activeTex.sampler },
+          { binding: 2, resource: activeTex.view },
+        ],
+      });
+
+      this.isDirty = false;
+    }
+
+    return this.bindGroup;
+  }
+
+  override destroy(): void {
+    this.uniformBuffer?.destroy();
+    this.ownedFallbackTex?.destroy();
+    this.uniformBuffer = null;
+    this.ownedFallbackTex = null;
+    this.bindGroup = null;
+  }
+}
