@@ -1,14 +1,14 @@
+import { vec3 } from "wgpu-matrix";
 import { GPUContext } from "../core/GPUContext";
 import { PipelineCache } from "../core/PipelineCache";
 import { UniformBuffer, DynamicStorageBuffer } from "../core/buffer";
 import { Node3D } from "../scene/Node3D";
 import { PerspectiveCamera } from "../scene/Camera";
 import { Mesh } from "../scene/Mesh";
-import { vec3 } from "wgpu-matrix";
 
 interface RenderItem {
-  mesh: Mesh; // 对应的 Mesh 对象
-  modelIndex: number; // 在 DynamicStorageBuffer 数组中的下标
+  mesh: Mesh;
+  modelIndex: number;
 }
 
 export class ForwardRenderer {
@@ -16,28 +16,22 @@ export class ForwardRenderer {
   private readonly device: GPUDevice;
   private readonly pipelineCache: PipelineCache;
 
-  // 全局方向光配置（指向光源的方向、太阳光颜色、环境光底色）
-  public readonly lightDirection = vec3.normalize(
-    vec3.fromValues(0.6, 1.0, 0.8),
-  );
-  public readonly lightColor: [number, number, number] = [1.0, 0.98, 0.92];
-  public readonly ambientColor: [number, number, number] = [0.22, 0.25, 0.3];
+  // 全局点光源配置：世界坐标位置、光源颜色、光源亮度强度
+  public readonly lightPosition = vec3.fromValues(0, 0, 0);
+  public readonly lightColor: [number, number, number] = [1.0, 0.95, 0.85];
+  public lightIntensity = 2.5;
 
-  // @group(0): 全局相机矩阵 UBO（低频全局统一，命中 SM 常量缓存）
   private readonly frameUBO: UniformBuffer;
   private readonly frameBindGroupLayout: GPUBindGroupLayout;
   private readonly frameBindGroup: GPUBindGroup;
 
-  // @group(2): 所有物体的模型矩阵动态扩展缓冲（紧凑 64 字节/物体，零对齐浪费）
   private readonly modelStorage: DynamicStorageBuffer;
 
-  // 按材质的 @group(1) 布局缓存拼接好的 PipelineLayout，消除每帧重复创建开销
   private readonly pipelineLayoutCache = new WeakMap<
     GPUBindGroupLayout,
     GPUPipelineLayout
   >();
 
-  // 背景清屏颜色
   public clearColor: GPUColorDict = { r: 0.1, g: 0.12, b: 0.16, a: 1.0 };
 
   constructor(gpu: GPUContext) {
@@ -45,11 +39,10 @@ export class ForwardRenderer {
     this.device = gpu.device;
     this.pipelineCache = new PipelineCache(this.device);
 
-    // 1. 初始化 @group(0) 全局相机资源和光照参数 UBO（24 个 float，96 字节，完美符合 16 字节对齐）
-    // 扩充 @group(0) 全局 UBO 为 24 个 float（96 字节，完美符合 16 字节对齐）：
+    // 24 个 float（96 字节）：
     // [0..15]: viewProj (mat4x4)
-    // [16..19]: lightDir (vec3) + padding (1 float)
-    // [20..23]: lightColor (vec3) + ambientIntensity (1 float)
+    // [16..19]: lightPosition.xyz + lightIntensity
+    // [20..23]: lightColor.rgb + ambientIntensity
     this.frameUBO = new UniformBuffer(
       this.device,
       24,
@@ -66,13 +59,13 @@ export class ForwardRenderer {
         },
       ],
     });
+
     this.frameBindGroup = this.device.createBindGroup({
       label: "ForwardRenderer @group(0) bindGroup",
       layout: this.frameBindGroupLayout,
       entries: [{ binding: 0, resource: { buffer: this.frameUBO.buffer } }],
     });
 
-    // 2. 初始化 @group(2) 动态模型矩阵 StorageBuffer（每个 mat4x4 紧凑占 64 字节）
     this.modelStorage = new DynamicStorageBuffer(
       this.device,
       64,
@@ -82,22 +75,18 @@ export class ForwardRenderer {
     );
   }
 
-  /**
-   * 渲染整个场景图
-   */
   render(scene: Node3D, camera: PerspectiveCamera): void {
-    // 1. 递归更新整棵场景树的世界矩阵
     scene.updateWorldMatrix(false, true);
-
-    // 2. 更新相机矩阵和全局光照参数并上传到 @group(0)
     camera.updateCameraMatrices();
+
+    // 1. 写入相机矩阵与点光源数据
     this.frameUBO.set(camera.viewProjectionMatrix, 0);
     this.frameUBO.set(
       [
-        this.lightDirection.at(0) ?? 0.6,
-        this.lightDirection.at(1) ?? 1.0,
-        this.lightDirection.at(2) ?? 0.8,
-        0,
+        this.lightPosition.at(0) ?? 0,
+        this.lightPosition.at(1) ?? 0,
+        this.lightPosition.at(2) ?? 0,
+        this.lightIntensity,
       ],
       16,
     );
@@ -106,13 +95,13 @@ export class ForwardRenderer {
         this.lightColor[0],
         this.lightColor[1],
         this.lightColor[2],
-        0.25, // 环境光强度（保证背光面不会变成死黑）
+        0.15, // 环境光强度（背光面保留微弱基础亮度）
       ],
       20,
     );
     this.frameUBO.upload();
 
-    // 3. 收集所有可见 Mesh，分类为“不透明”与“半透明”，并将世界矩阵推入 StorageBuffer
+    // 2. 收集可见 Mesh 并写入模型矩阵数组
     const opaqueList: RenderItem[] = [];
     const transparentList: RenderItem[] = [];
 
@@ -131,10 +120,9 @@ export class ForwardRenderer {
       }
     });
 
-    // 整帧一次性上传所有有效物体的世界矩阵切片
     this.modelStorage.upload();
 
-    // 4. 开启 RenderPass 并绘制
+    // 3. 录制渲染指令
     const encoder = this.device.createCommandEncoder({
       label: "ForwardRenderer Encoder",
     });
@@ -155,11 +143,9 @@ export class ForwardRenderer {
       },
     });
 
-    // 整帧只需绑定一次 @group(0) 全局相机与 @group(2) 模型矩阵大数组！
     pass.setBindGroup(0, this.frameBindGroup);
     pass.setBindGroup(2, this.modelStorage.group);
 
-    // 先画不透明物体，再画半透明物体
     this.drawRenderList(pass, opaqueList);
     this.drawRenderList(pass, transparentList);
 
@@ -195,7 +181,6 @@ export class ForwardRenderer {
       const matLayout = material.getBindGroupLayout(this.device);
       const pipelineLayout = this.getOrCreatePipelineLayout(matLayout);
 
-      // 从缓存池获取渲染管线
       const pipeline = this.pipelineCache.getRenderPipeline({
         label: material.name || "ForwardPipeline",
         layout: pipelineLayout,
@@ -222,20 +207,17 @@ export class ForwardRenderer {
           : undefined,
       });
 
-      // 状态去重：只有管线变化时才重新绑定
       if (pipeline !== lastPipeline) {
         pass.setPipeline(pipeline);
         lastPipeline = pipeline;
       }
 
-      // 绑定 @group(1) 材质资源（同样做状态去重）
       const matBindGroup = material.getBindGroup(this.device);
       if (matBindGroup !== lastMaterialBindGroup) {
         pass.setBindGroup(1, matBindGroup);
         lastMaterialBindGroup = matBindGroup;
       }
 
-      // 绑定几何体槽位，并将 modelIndex 作为 firstInstance 传给 @builtin(instance_index)！
       geometry.bind(pass);
       geometry.draw(pass, 1, modelIndex);
     }
