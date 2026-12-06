@@ -25,6 +25,8 @@ self.onmessage = async (e: MessageEvent) => {
     controls.onRotate(dx, dy);
   } else if (type === "zoom" && controls) {
     controls.onZoom(deltaY);
+  } else if (type === "pan" && controls) {
+    controls.onPan(dx, dy);
   }
 };
 
