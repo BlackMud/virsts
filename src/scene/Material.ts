@@ -25,7 +25,7 @@ export abstract class Material {
 }
 
 // ============================================================================
-// 基础材质（支持纯色 + 纹理贴图，开箱即用）
+// 基础无光照材质（支持纯色 + 纹理贴图，开箱即用）
 // ============================================================================
 export interface BasicMaterialOptions {
   color?: [number, number, number, number];
@@ -216,7 +216,7 @@ export class BasicMaterial extends Material {
 }
 
 // ============================================================================
-// 朗伯漫反射光照材质（支持方向光受光面/背光面立体明暗 + 纹理贴图）
+// 点光源朗伯漫反射光照材质（根据点光源位置实时计算受光面明暗与距离衰减）
 // ============================================================================
 export class LambertMaterial extends Material {
   public color: [number, number, number, number];
@@ -232,8 +232,8 @@ export class LambertMaterial extends Material {
   private static readonly shaderCode = /* wgsl */ `
     struct FrameUniforms {
       viewProj: mat4x4<f32>,
-      lightDir: vec4<f32>,
-      lightColorAndAmbient: vec4<f32>,
+      lightPosAndIntensity: vec4<f32>, // xyz = 点光源世界坐标, w = 亮度强度
+      lightColorAndAmbient: vec4<f32>, // rgb = 点光源颜色, w = 环境光强度
     };
 
     struct MaterialUniforms {
@@ -256,8 +256,9 @@ export class LambertMaterial extends Material {
 
     struct VertexOutput {
       @builtin(position) clipPos: vec4<f32>,
-      @location(0) worldNormal: vec3<f32>,
-      @location(1) uv: vec2<f32>,
+      @location(0) worldPos: vec3<f32>,
+      @location(1) worldNormal: vec3<f32>,
+      @location(2) uv: vec2<f32>,
     };
 
     @vertex
@@ -267,8 +268,9 @@ export class LambertMaterial extends Material {
     ) -> VertexOutput {
       var out: VertexOutput;
       let modelMatrix = models[instanceIdx];
-      out.clipPos = frame.viewProj * modelMatrix * vec4<f32>(in.position, 1.0);
-      // 法线是方向向量，w 分量填 0.0 避免受到模型平移影响
+      let worldPosition = modelMatrix * vec4<f32>(in.position, 1.0);
+      out.clipPos = frame.viewProj * worldPosition;
+      out.worldPos = worldPosition.xyz;
       out.worldNormal = (modelMatrix * vec4<f32>(in.normal, 0.0)).xyz;
       out.uv = in.uv;
       return out;
@@ -279,17 +281,23 @@ export class LambertMaterial extends Material {
       let texColor = textureSample(baseMap, baseSampler, in.uv);
       let albedo = texColor * mat.baseColor;
 
-      // 1. 归一化插值后的世界法线与光线方向
+      // 计算从当前像素指向点光源的向量与距离
+      let lightVec = frame.lightPosAndIntensity.xyz - in.worldPos;
+      let dist = length(lightVec);
+      let L = lightVec / max(dist, 0.0001);
       let N = normalize(in.worldNormal);
-      let L = normalize(frame.lightDir.xyz);
 
-      // 2. 朗伯余弦定律计算漫反射强度（0.0 ~ 1.0）
+      // 朗伯漫反射余弦因子
       let diff = max(dot(N, L), 0.0);
 
-      // 3. 合成环境光 + 方向光
+      // 点光源距离衰减
+      let intensity = frame.lightPosAndIntensity.w;
+      let attenuation = intensity / (1.0 + 0.08 * dist + 0.02 * dist * dist);
+
+      // 环境光 + 点光源照度合成
       let ambient = frame.lightColorAndAmbient.w;
       let lightColor = frame.lightColorAndAmbient.rgb;
-      let finalRgb = albedo.rgb * (ambient + lightColor * diff);
+      let finalRgb = albedo.rgb * (ambient + lightColor * diff * attenuation);
 
       return vec4<f32>(finalRgb, albedo.a);
     }
@@ -349,11 +357,9 @@ export class LambertMaterial extends Material {
     if (!this.uniformBuffer) {
       this.uniformBuffer = new UniformBuffer(device, 4, "LambertMaterial UBO");
     }
-
     if (this.isDirty || !this.bindGroup) {
       this.uniformBuffer.set(this.color, 0);
       this.uniformBuffer.upload();
-
       let activeTex = this.map;
       if (!activeTex) {
         if (!this.ownedFallbackTex) {
@@ -361,7 +367,6 @@ export class LambertMaterial extends Material {
         }
         activeTex = this.ownedFallbackTex;
       }
-
       this.bindGroup = device.createBindGroup({
         label: "LambertMaterial bindGroup",
         layout: this.getBindGroupLayout(device),
@@ -371,13 +376,10 @@ export class LambertMaterial extends Material {
           { binding: 2, resource: activeTex.view },
         ],
       });
-
       this.isDirty = false;
     }
-
     return this.bindGroup;
   }
-
   override destroy(): void {
     this.uniformBuffer?.destroy();
     this.ownedFallbackTex?.destroy();
