@@ -2,11 +2,10 @@ import { mat4, vec3, type Mat4, type Vec3 } from "wgpu-matrix";
 import { Node3D } from "./Node3D";
 
 export class PerspectiveCamera extends Node3D {
-  // 相机的透视投影参数
-  public fov: number; // 垂直视角（角度制，如 60）
-  public aspect: number; // 画布宽高比
-  public near: number; // 近裁剪面
-  public far: number; // 远裁剪面
+  public fov: number;
+  public aspect: number;
+  public near: number;
+  public far: number;
 
   // 相机矩阵
   public readonly projectionMatrix: Mat4 = mat4.identity();
@@ -18,6 +17,13 @@ export class PerspectiveCamera extends Node3D {
   private readonly up: Vec3 = vec3.fromValues(0, 1, 0);
   private useLookAt = false;
 
+  /**
+   * 相机的透视投影参数
+   * @param fov - 相机垂直视角
+   * @param aspect - 画布的宽高比
+   * @param near - 近裁剪面
+   * @param far - 远裁剪面
+   */
   constructor(fov = 60, aspect = 1, near = 0.1, far = 1000) {
     super();
     this.fov = fov;
@@ -43,6 +49,10 @@ export class PerspectiveCamera extends Node3D {
 
   /**
    * 让相机盯住空间中的某个目标点
+   * @param x - 相机距离x轴的距离
+   * @param y - 相机距离y轴的距离
+   * @param z - 相机距离z轴的距离
+   * @returns this 返回相机的实例
    */
   lookAt(x: number, y: number, z: number): this {
     vec3.set(x, y, z, this.target);
@@ -51,7 +61,7 @@ export class PerspectiveCamera extends Node3D {
   }
 
   /**
-   *  取消相机的 lookAt 追踪，改为纯逆矩阵模式
+   * 取消相机的 lookAt 追踪，改为纯逆矩阵模式
    */
   cancelLookAt(): this {
     this.useLookAt = false;
