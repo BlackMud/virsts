@@ -323,4 +323,97 @@ export class Geometry {
       .setAttribute("uv", uvs, 2)
       .setIndex(indices);
   }
+
+  /**
+   * 创建标准 UV 经纬度球体几何体（支持平滑法线与自定义分段精度）
+   * @param device GPUDevice
+   * @param radius 球体半径（默认 0.5，直径为 1）
+   * @param widthSegments 水平经线分段数（默认 32，越大越圆滑）
+   * @param heightSegments 垂直纬线分段数（默认 24）
+   */
+  static createSphere(
+    device: GPUDevice,
+    radius = 0.5,
+    widthSegments = 32,
+    heightSegments = 24,
+  ): Geometry {
+    const wSegs = Math.max(3, Math.floor(widthSegments));
+    const hSegs = Math.max(2, Math.floor(heightSegments));
+
+    const vertexCount = (wSegs + 1) * (hSegs + 1);
+    const positions = new Float32Array(vertexCount * 3);
+    const normals = new Float32Array(vertexCount * 3);
+    const uvs = new Float32Array(vertexCount * 2);
+
+    let ptr3 = 0;
+    let ptr2 = 0;
+
+    // 1. 生成经纬度网格顶点（从北极 y = +radius 到南极 y = -radius）
+    for (let y = 0; y <= hSegs; y++) {
+      const v = y / hSegs;
+      const phi = v * Math.PI; // 极角：0 (北极) -> PI (南极)
+      const sinPhi = Math.sin(phi);
+      const cosPhi = Math.cos(phi);
+
+      for (let x = 0; x <= wSegs; x++) {
+        const u = x / wSegs;
+        const theta = u * Math.PI * 2; // 方位角：0 -> 2*PI
+
+        // 单位球面法线向量（同时也是球心出发的方向）
+        const nx = -Math.cos(theta) * sinPhi;
+        const ny = cosPhi;
+        const nz = Math.sin(theta) * sinPhi;
+
+        positions[ptr3] = nx * radius;
+        positions[ptr3 + 1] = ny * radius;
+        positions[ptr3 + 2] = nz * radius;
+
+        normals[ptr3] = nx;
+        normals[ptr3 + 1] = ny;
+        normals[ptr3 + 2] = nz;
+
+        uvs[ptr2] = u;
+        uvs[ptr2 + 1] = v;
+
+        ptr3 += 3;
+        ptr2 += 2;
+      }
+    }
+
+    // 2. 生成逆时针绕序的三角形索引（确保正面朝外）
+    const indexCount = wSegs * hSegs * 6;
+    const indices =
+      vertexCount > 65535
+        ? new Uint32Array(indexCount)
+        : new Uint16Array(indexCount);
+
+    let idxPtr = 0;
+    const stride = wSegs + 1;
+
+    for (let y = 0; y < hSegs; y++) {
+      for (let x = 0; x < wSegs; x++) {
+        const a = y * stride + x;
+        const b = a + 1;
+        const c = (y + 1) * stride + x;
+        const d = c + 1;
+
+        // 逆时针三角形 1 (a -> c -> b)
+        indices[idxPtr++] = a;
+        indices[idxPtr++] = c;
+        indices[idxPtr++] = b;
+
+        // 逆时针三角形 2 (b -> c -> d)
+        indices[idxPtr++] = b;
+        indices[idxPtr++] = c;
+        indices[idxPtr++] = d;
+      }
+    }
+
+    const geo = new Geometry(device);
+    geo.setAttribute("position", positions, 3);
+    geo.setAttribute("normal", normals, 3);
+    geo.setAttribute("uv", uvs, 2);
+    geo.setIndex(indices);
+    return geo;
+  }
 }
