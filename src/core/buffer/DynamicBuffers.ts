@@ -87,10 +87,9 @@ export abstract class DynamicBufferBase implements IGPUBuffer {
   protected abstract onBufferReallocated(): void;
 
   /**
-   * 确保缓冲区有足够的容量
+   * 确保缓冲区有足够的容量，如果当前容量不足，则重新分配缓冲区以满足需求
    *
    * @param requiredCount - 所需的元素数量
-   * @returns - 如果当前容量不足，则重新分配缓冲区以满足需求
    */
   protected ensureCapacity(requiredCount: number): void {
     if (requiredCount <= this.capacity) return;
@@ -178,6 +177,9 @@ export class DynamicUniformBuffer extends DynamicBufferBase {
     this.initStorage();
   }
 
+  /**
+   * 当缓冲重新分配时调用，更新绑定组或其他相关资源
+   */
   protected override onBufferReallocated(): void {
     this.bindGroup = this.device.createBindGroup({
       label: `${this.label} bindGroup`,
@@ -195,6 +197,11 @@ export class DynamicUniformBuffer extends DynamicBufferBase {
     });
   }
 
+  /**
+   * 动态分配一个新的元素，如果当前容量不足，则自动扩容，并将数据写入缓冲区
+   * @param values
+   * @returns
+   */
   allocateAndWrite(values: ArrayLike<number>): number {
     this.ensureCapacity(this.currentCursor + 1);
     const slotIndex = this.currentCursor++;
