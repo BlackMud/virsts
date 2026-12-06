@@ -69,3 +69,13 @@ canvas.addEventListener("pointermove", (e) => {
     worker.postMessage({ type: "pan", dx: e.movementX, dy: e.movementY });
   }
 });
+
+// 鼠标滚轮缩放视角
+canvas.addEventListener(
+  "wheel",
+  (e: WheelEvent) => {
+    e.preventDefault();
+    worker.postMessage({ type: "zoom", deltaY: e.deltaY });
+  },
+  { passive: false },
+);
