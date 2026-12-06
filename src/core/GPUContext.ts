@@ -79,6 +79,9 @@ export class GPUContext {
     this.recreateDepthTexture();
   }
 
+  /**
+   * 重建深度纹理
+   */
   private recreateDepthTexture(): void {
     if (this.depthTexture) {
       this.depthTexture.destroy();
@@ -95,10 +98,16 @@ export class GPUContext {
     this.depthTextureView = this.depthTexture.createView();
   }
 
+  /**
+   * 获取画布(wgpu context)的宽高比
+   */
   get aspect(): number {
     return this.canvas.width / Math.max(1, this.canvas.height);
   }
 
+  /**
+   * 获取当前画布纹理视图
+   */
   getCurrentColorView(): GPUTextureView {
     return this.context.getCurrentTexture().createView();
   }
