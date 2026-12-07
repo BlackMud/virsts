@@ -6,6 +6,11 @@ struct MaterialUniforms {
     baseColor: vec4<f32>,
 }
 
+struct ObjectMatrices {
+    model: mat4x4<f32>,
+    normalMatrix: mat4x4<f32>,
+}
+
 @group(0) @binding(0)
 var<uniform> frame: FrameUniforms;
 
@@ -17,7 +22,7 @@ var baseSampler: sampler;
 var baseMap: texture_2d<f32>;
 
 @group(2) @binding(0)
-var<storage, read> models: array<mat4x4<f32>>;
+var<storage, read> objects: array<ObjectMatrices>;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -33,7 +38,8 @@ struct VertexOutput {
 @vertex
 fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> VertexOutput {
     var out: VertexOutput;
-    out.clipPos = frame.viewProj * models[instanceIdx] * vec4<f32>(in.position, 1.0);
+    let obj = objects[instanceIdx];
+    out.clipPos = frame.viewProj * obj.model * vec4<f32>(in.position, 1.0);
     out.uv = in.uv;
     return out;
 }

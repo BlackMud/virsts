@@ -5,6 +5,7 @@ import { Node3D } from "../scene/Node3D";
 import { PerspectiveCamera } from "../scene/Camera";
 import { Mesh } from "../scene/Mesh";
 import { DirectionalLight, PointLight } from "../scene/Light";
+import { mat4 } from "wgpu-matrix";
 
 interface RenderItem {
   mesh: Mesh;
@@ -35,8 +36,10 @@ export class ForwardRenderer {
   private frameBindGroup: GPUBindGroup | null = null;
   private lastLightBufferRef: GPUBuffer | null = null;
 
-  // @group(2): 所有物体的模型矩阵动态扩展缓冲
+  // @group(2): 每个物体占 128 字节（64 字节 modelMatrix + 64 字节 normalMatrix）
   private readonly modelStorage: DynamicStorageBuffer;
+  private readonly objectDataPack = new Float32Array(32);
+  private readonly tempNormalMat = mat4.create();
 
   private readonly pipelineLayoutCache = new WeakMap<
     GPUBindGroupLayout,
@@ -87,9 +90,10 @@ export class ForwardRenderer {
       ],
     });
 
+    // 所有物体的模型矩阵和法线矩阵(64 + 64)
     this.modelStorage = new DynamicStorageBuffer(
       this.device,
-      64,
+      128,
       1024,
       false,
       "ForwardRenderer Model Matrices",
@@ -178,7 +182,15 @@ export class ForwardRenderer {
     scene.traverse((node) => {
       if (!node.visible) return;
       if (node instanceof Mesh) {
-        const modelIndex = this.modelStorage.push(node.worldMatrix);
+        // 1. 计算法线矩阵: normalMatrix = transpose(invert(modelMatrix))
+        mat4.invert(node.worldMatrix, this.tempNormalMat);
+        mat4.transpose(this.tempNormalMat, this.tempNormalMat);
+
+        // 2. 打包写入前 16 个 float (modelMatrix) 和后 16 个 float (normalMatrix)
+        this.objectDataPack.set(node.worldMatrix, 0);
+        this.objectDataPack.set(this.tempNormalMat, 16);
+
+        const modelIndex = this.modelStorage.push(this.objectDataPack);
         const item: RenderItem = { mesh: node, modelIndex };
         if (node.material.transparent) {
           transparentList.push(item);
