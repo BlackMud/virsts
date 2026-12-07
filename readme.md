@@ -1,4 +1,4 @@
-# 自研 WebGPU 3D 渲染引擎 (WebGPU 3D Engine)
+# WebGPU 3D 渲染引擎 (WebGPU 3D Engine)
 
 一个基于现代 WebGPU 与 TypeScript 从零构建的轻量化、高性能 3D 渲染引擎。项目采用**“底层硬件抽象 -> 中层场景图 -> 上层渲染调度”**的三层解耦架构，全核心代码实现 **100% 零 DOM 依赖**，原生支持基于 `OffscreenCanvas` 的 Web Worker 离屏多线程渲染。
 
