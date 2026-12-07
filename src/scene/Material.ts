@@ -230,6 +230,7 @@ export class LambertMaterial extends Material {
   private static layoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
 
   private static readonly shaderCode = /* wgsl */ `
+    // 相机矩阵，摄像机的位置和光源数，光的方向向量和强度
     struct FrameUniforms {
       viewProj: mat4x4<f32>,
       cameraPosAndLightCount: vec4<f32>,
@@ -285,20 +286,24 @@ export class LambertMaterial extends Material {
 
     @fragment
     fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-      let texColor = textureSample(baseMap, baseSampler, in.uv);
-      let albedo = texColor * mat.baseColor;
-      let N = normalize(in.worldNormal);
 
-      // 1. 环境光
+      // 1:获取贴图颜色
+      let texColor = textureSample(baseMap, baseSampler, in.uv);
+
+      // 2：计算基础底色
+      let albedo = texColor * mat.baseColor;
+      let N = normalize(in.worldNormal);  //获取法向量
+
+      // 3. 获取环境光亮度并与基础底色albedo相乘得到环境光
       let ambient = frame.dirLightColorAndAmbient.w;
       var totalLight = albedo.rgb * ambient;
 
-      // 2. 平行光漫反射
-      let dirL = normalize(frame.dirLightDirAndIntensity.xyz);
-      let dirDiff = max(dot(N, dirL), 0.0);
+      // 4. 平行光漫反射
+      let dirL = normalize(frame.dirLightDirAndIntensity.xyz); //对光线向量归一化
+      let dirDiff = max(dot(N, dirL), 0.0); // 受光比例
       totalLight += albedo.rgb * frame.dirLightColorAndAmbient.rgb * frame.dirLightDirAndIntensity.w * dirDiff;
 
-      // 3. 循环累加所有点光源漫反射
+      // 5. 循环累加所有点光源漫反射
       let lightCount = u32(frame.cameraPosAndLightCount.w);
       for (var i = 0u; i < lightCount; i = i + 1u) {
         let light = pointLights[i];
@@ -329,7 +334,7 @@ export class LambertMaterial extends Material {
   }
 
   setColor(r: number, g: number, b: number, a = 1): this {
-    this.color = new Array(r, g, b, a) as [number, number, number, number];
+    this.color = [r, g, b, a];
     this.isDirty = true;
     return this;
   }
