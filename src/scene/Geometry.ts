@@ -43,6 +43,9 @@ export class Geometry {
   private cachedLayouts: GPUVertexBufferLayout[] = [];
   private isLayoutDirty = true;
 
+  // 保存cpu侧的顶点位置，方便计算包围盒
+  private positionData: Float32Array | null = null;
+
   constructor(device: GPUDevice) {
     this.device = device;
   }
@@ -68,6 +71,9 @@ export class Geometry {
     itemSize: number,
     customLocation?: number,
   ): this {
+    if (name === "position") {
+      this.positionData = data; // 记录顶点位置信息便于计算天包围盒
+    }
     const shaderLocation = customLocation ?? ATTRIBUTE_LOCATIONS[name];
     if (shaderLocation === undefined) {
       throw new Error(`未知的顶点属性 "${name}"，请传入 customLocation`);
@@ -91,6 +97,7 @@ export class Geometry {
       `geometry_${name}`,
     );
 
+    // 顶点缓存布局
     const layout: GPUVertexBufferLayout = {
       arrayStride,
       stepMode: "vertex",
@@ -145,6 +152,14 @@ export class Geometry {
     }
     this.indexBuffer = new IndexBuffer(this.device, indices, "geometry_index");
     return this;
+  }
+
+  /**
+   * 获取所有顶点的位置
+   * @returns  返回顶点位置信息
+   */
+  getPositions(): Float32Array | null {
+    return this.positionData;
   }
 
   /**
