@@ -2,7 +2,7 @@ import { quat, mat4 } from "wgpu-matrix";
 import { Texture2D } from "../core/Texture";
 import { Node3D } from "../scene/Node3D";
 import { Geometry } from "../scene/Geometry";
-import { LambertMaterial, Material } from "../scene/Material";
+import { LambertMaterial, Material, PhongMaterial } from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
 
 interface GLTFJson {
@@ -184,23 +184,29 @@ export class GLTFLoader {
           }
         }
 
-        const mat = new LambertMaterial({
+        // const mat = new LambertMaterial({
+        //   color: colorFactor,
+        //   map: mapTex,
+        //   cullMode: matDef.doubleSided ? "none" : "back",
+        //   transparent: matDef.alphaMode === "BLEND",
+        // });
+
+        // 高光反射材质
+        const mat = new PhongMaterial({
           color: colorFactor,
           map: mapTex,
+          shininess: 48,
+          specularStrength: 0.9,
           cullMode: matDef.doubleSided ? "none" : "back",
           transparent: matDef.alphaMode === "BLEND",
         });
+
         mat.name = matDef.name ?? "GLTFMaterial";
         loadedMaterials.push(mat);
       }
     }
 
-    const fallbackMatColor = new Array(0.85, 0.85, 0.85, 1) as [
-      number,
-      number,
-      number,
-      number,
-    ];
+    const fallbackMatColor = [0.85, 0.85, 0.85, 1];
     const defaultMaterial = new LambertMaterial({ color: fallbackMatColor });
 
     // 3. 构建网格列表

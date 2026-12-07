@@ -238,6 +238,11 @@ export class LambertMaterial extends Material {
       dirLightColorAndAmbient: vec4<f32>,
     };
 
+    struct ObjectMatrices {
+      model: mat4x4<f32>,
+      normalMatrix: mat4x4<f32>,
+    };
+
     struct PointLight {
       posAndIntensity: vec4<f32>,
       colorAndPad: vec4<f32>,
@@ -254,7 +259,7 @@ export class LambertMaterial extends Material {
     @group(1) @binding(1) var baseSampler: sampler;
     @group(1) @binding(2) var baseMap: texture_2d<f32>;
 
-    @group(2) @binding(0) var<storage, read> models: array<mat4x4<f32>>;
+    @group(2) @binding(0) var<storage, read> models: array<ObjectMatrices>;
 
     struct VertexInput {
       @location(0) position: vec3<f32>,
@@ -275,11 +280,18 @@ export class LambertMaterial extends Material {
       @builtin(instance_index) instanceIdx: u32
     ) -> VertexOutput {
       var out: VertexOutput;
-      let modelMatrix = models[instanceIdx];
-      let worldPosition = modelMatrix * vec4<f32>(in.position, 1.0);
+      let obj = models[instanceIdx];
+      let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
       out.clipPos = frame.viewProj * worldPosition;
       out.worldPos = worldPosition.xyz;
-      out.worldNormal = (modelMatrix * vec4<f32>(in.normal, 0.0)).xyz;
+
+      // 提取 normalMatrix 左上角 3x3 变换法线，彻底消除非均匀缩放导致的法线倾斜！
+      let nMat3 = mat3x3<f32>(
+        obj.normalMatrix[0].xyz,
+        obj.normalMatrix[1].xyz,
+        obj.normalMatrix[2].xyz
+      );
+      out.worldNormal = nMat3 * in.normal;
       out.uv = in.uv;
       return out;
     }
@@ -451,6 +463,11 @@ export class PhongMaterial extends Material {
       specularParams: vec4<f32>, // x = shininess, y = specularStrength
     };
 
+    struct ObjectMatrices {
+      model: mat4x4<f32>,
+      normalMatrix: mat4x4<f32>,
+    };
+
     @group(0) @binding(0) var<uniform> frame: FrameUniforms;
     @group(0) @binding(1) var<storage, read> pointLights: array<PointLight>;
 
@@ -458,7 +475,7 @@ export class PhongMaterial extends Material {
     @group(1) @binding(1) var baseSampler: sampler;
     @group(1) @binding(2) var baseMap: texture_2d<f32>;
 
-    @group(2) @binding(0) var<storage, read> models: array<mat4x4<f32>>;
+    @group(2) @binding(0) var<storage, read> models: array<ObjectMatrices>;
 
     struct VertexInput {
       @location(0) position: vec3<f32>,
@@ -479,11 +496,19 @@ export class PhongMaterial extends Material {
       @builtin(instance_index) instanceIdx: u32
     ) -> VertexOutput {
       var out: VertexOutput;
-      let modelMatrix = models[instanceIdx];
-      let worldPosition = modelMatrix * vec4<f32>(in.position, 1.0);
+      let obj = models[instanceIdx];
+      let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
       out.clipPos = frame.viewProj * worldPosition;
       out.worldPos = worldPosition.xyz;
-      out.worldNormal = (modelMatrix * vec4<f32>(in.normal, 0.0)).xyz;
+
+        // 提取 normalMatrix 左上角 3x3 变换法线，彻底消除非均匀缩放导致的法线倾斜！
+      let nMat3 = mat3x3<f32>(
+        obj.normalMatrix[0].xyz,
+        obj.normalMatrix[1].xyz,
+        obj.normalMatrix[2].xyz
+      );
+
+      out.worldNormal =  nMat3 * in.normal;
       out.uv = in.uv;
       return out;
     }
