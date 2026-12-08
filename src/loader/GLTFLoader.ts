@@ -2,12 +2,34 @@ import { quat, mat4 } from "wgpu-matrix";
 import { Texture2D } from "../core/Texture";
 import { Node3D } from "../scene/Node3D";
 import { Geometry } from "../scene/Geometry";
-import { LambertMaterial, Material, PhongMaterial } from "../scene/Material";
+import {
+  BasicMaterial,
+  LambertMaterial,
+  Material,
+  PhongMaterial,
+} from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
+
+export interface GLTFMaterialContext {
+  name: string;
+  color: [number, number, number, number];
+  map: Texture2D | null;
+  metallic: number;
+  roughness: number;
+  unlit: boolean;
+  doubleSided: boolean;
+  transparent: boolean;
+}
+
+// 允许外部传入自定义材质创建函数；如果不传则使用内置智能匹配
+export type GLTFMaterialFactory = (ctx: GLTFMaterialContext) => Material;
 
 interface GLTFJson {
   scene?: number;
+  // 场景
   scenes?: Array<{ nodes?: number[] }>;
+
+  // Node3D空间节点
   nodes?: Array<{
     name?: string;
     children?: number[];
@@ -18,7 +40,7 @@ interface GLTFJson {
     matrix?: number[];
   }>;
 
-  //模型网格
+  // 网格模型
   meshes?: Array<{
     name?: string;
     primitives: Array<{
@@ -33,9 +55,12 @@ interface GLTFJson {
     name?: string;
     doubleSided?: boolean;
     alphaMode?: "OPAQUE" | "MASK" | "BLEND";
+    extensions?: Record<string, unknown>;
     pbrMetallicRoughness?: {
       baseColorFactor?: [number, number, number, number];
       baseColorTexture?: { index: number };
+      metallicFactor?: number;
+      roughnessFactor?: number;
     };
   }>;
 
@@ -67,6 +92,7 @@ interface GLTFJson {
   }>;
 }
 
+// 设置对应的组件编号
 const COMPONENT_SIZE: Record<number, number> = {
   5120: 1,
   5121: 1,
@@ -97,13 +123,16 @@ export class GLTFLoader {
    * @param url GLB 文件 URL  
    * @returns Promise<Node3D> 解析后的场景根节点
    */
-  public async load(url: string): Promise<Node3D> {
+  public async load(
+    url: string,
+    materialFactory?: GLTFMaterialFactory,
+  ): Promise<Node3D> {
     const response = await fetch(url);
     if (!response.ok) {
       throw new Error(`加载 GLB 失败 (${response.status}): ${url}`);
     }
     const arrayBuffer = await response.arrayBuffer();
-    return this.parseGLB(arrayBuffer);
+    return this.parseGLB(arrayBuffer, materialFactory);
   }
 
   /**
@@ -111,27 +140,36 @@ export class GLTFLoader {
    * @param buffer - GLB 文件的 ArrayBuffer
    * @throws 如果 GLB 文件无效或缺少必要的数据块
    */
-  public async parseGLB(buffer: ArrayBuffer): Promise<Node3D> {
+  public async parseGLB(
+    buffer: ArrayBuffer,
+    materialFactory?: GLTFMaterialFactory,
+  ): Promise<Node3D> {
+    // 创建模型数据的视图
     const view = new DataView(buffer);
 
+    // 获取头部的magic 字节索引编号0， 1个unit32 占4字节
     const magic = view.getUint32(0, true);
     if (magic !== 0x46546c67) {
       throw new Error("无效的 GLB 文件：Magic 标识不匹配");
     }
+
+    // 获取版本glb的版本号，字节索引编号4，1个unit32 占4字节
     const version = view.getUint32(4, true);
     if (version !== 2) {
       throw new Error(`不支持的 glTF 版本: ${version}`);
     }
 
+    // 模型数据头部字节偏移起始地址编号
     let offset = 12;
     let jsonChunk: GLTFJson | null = null;
     let binChunk: Uint8Array | null = null;
 
     while (offset < buffer.byteLength) {
-      const chunkLength = view.getUint32(offset, true);
-      const chunkType = view.getUint32(offset + 4, true);
-      const chunkData = new Uint8Array(buffer, offset + 8, chunkLength);
+      const chunkLength = view.getUint32(offset, true); // 从字节索引编号12开始，第一个unit32 4字节 记录的是数据头部的字节总长度
+      const chunkType = view.getUint32(offset + 4, true); // 第二个unit32 记录了头部数据的类型
+      const chunkData = new Uint8Array(buffer, offset + 8, chunkLength); //创建一个unit8 buffer用来存储整个头部数据
 
+      // 解析数据块头部类型，判断是json格式参数还是bin格式
       if (chunkType === 0x4e4f534a) {
         const text = new TextDecoder("utf-8").decode(chunkData);
         jsonChunk = JSON.parse(text) as GLTFJson;
@@ -146,7 +184,7 @@ export class GLTFLoader {
       throw new Error("GLB 文件缺少必要的 JSON 或 BIN 数据块");
     }
 
-    return this.buildScene(jsonChunk, binChunk);
+    return this.buildScene(jsonChunk, binChunk, materialFactory);
   }
 
   /**
@@ -155,7 +193,11 @@ export class GLTFLoader {
    * @param bin
    * @returns
    */
-  private async buildScene(gltf: GLTFJson, bin: Uint8Array): Promise<Node3D> {
+  private async buildScene(
+    gltf: GLTFJson,
+    bin: Uint8Array,
+    materialFactory?: GLTFMaterialFactory,
+  ): Promise<Node3D> {
     // 1. 预解码所有内嵌纹理图片
     const loadedTextures: Array<Texture2D | null> = [];
     if (gltf.images) {
@@ -186,10 +228,13 @@ export class GLTFLoader {
     if (gltf.materials) {
       for (const matDef of gltf.materials) {
         const pbr = matDef.pbrMetallicRoughness;
-        const defaultColor: [number, number, number, number] = [1, 1, 1, 1]; // 默认纹理颜色纯白色
+        const defaultColor: [number, number, number, number] = [1, 1, 1, 1]; // 默认baseColor
         const colorFactor = pbr?.baseColorFactor ?? defaultColor;
-        let mapTex: Texture2D | null = null;
+        const metallic = pbr?.metallicFactor ?? 1.0;
+        const roughness = pbr?.roughnessFactor ?? 1.0;
+        const isUnlit = Boolean(matDef.extensions?.["KHR_materials_unlit"]);
 
+        let mapTex: Texture2D | null = null;
         if (pbr?.baseColorTexture && gltf.textures) {
           const texDef = gltf.textures.at(pbr.baseColorTexture.index);
           if (texDef?.source !== undefined) {
@@ -197,17 +242,33 @@ export class GLTFLoader {
           }
         }
 
-        // 高光反射材质
-        const mat = new PhongMaterial({
+        const ctx: GLTFMaterialContext = {
+          name: matDef.name ?? "GLTFMaterial",
           color: colorFactor,
           map: mapTex,
-          shininess: 48,
-          specularStrength: 0.9,
-          cullMode: matDef.doubleSided ? "none" : "back",
+          metallic,
+          roughness,
+          unlit: isUnlit,
+          doubleSided: Boolean(matDef.doubleSided),
           transparent: matDef.alphaMode === "BLEND",
-        });
+        };
 
-        mat.name = matDef.name ?? "GLTFMaterial";
+        // 如果外部传了自定义工厂，优先用外部的；否则按模型属性自动挑选最佳材质！
+        const mat = materialFactory
+          ? materialFactory(ctx)
+          : this.createDefaultMaterial(ctx);
+
+        // 高光反射材质
+        // const mat = new PhongMaterial({
+        //   color: colorFactor,
+        //   map: mapTex,
+        //   shininess: 48,
+        //   specularStrength: 0.9,
+        //   cullMode: matDef.doubleSided ? "none" : "back",
+        //   transparent: matDef.alphaMode === "BLEND",
+        // });
+
+        mat.name = ctx.name;
         loadedMaterials.push(mat);
       }
     }
@@ -373,6 +434,37 @@ export class GLTFLoader {
     }
     return out;
   }
+
+  private createDefaultMaterial(ctx: GLTFMaterialContext): Material {
+    const commonOpts = {
+      color: ctx.color,
+      map: ctx.map,
+      cullMode: (ctx.doubleSided ? "none" : "back") as GPUCullMode,
+      transparent: ctx.transparent,
+    };
+
+    // 情况 1：模型声明了 Unlit 无光照 -> 自动用 BasicMaterial
+    if (ctx.unlit) {
+      return new BasicMaterial(commonOpts);
+    }
+
+    // 情况 2：非金属且极其粗糙（如泥土、石块、布料） -> 自动用省算力的 LambertMaterial
+    if (ctx.metallic <= 0.05 && ctx.roughness >= 0.85) {
+      return new LambertMaterial(commonOpts);
+    }
+
+    // 情况 3：带有金属感或光滑表面 -> 自动用 PhongMaterial，并根据粗糙度自动换算高光锐利度
+    const smoothness = 1.0 - Math.max(0, Math.min(1, ctx.roughness));
+    const shininess = Math.max(8, Math.pow(smoothness, 2) * 128);
+    const specularStrength = 0.3 + ctx.metallic * 0.9;
+
+    return new PhongMaterial({
+      ...commonOpts,
+      shininess,
+      specularStrength,
+    });
+  }
+
   private readIndices(
     gltf: GLTFJson,
     bin: Uint8Array,
