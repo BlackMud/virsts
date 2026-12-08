@@ -10,6 +10,7 @@ import { ForwardRenderer } from "../renderer/ForwardRenderer";
 import { OrbitControls } from "../controls/OrbitControls";
 import { GLTFLoader } from "../loader/GLTFLoader";
 import helmetUrl from "../../public/models/DamagedHelmet.glb?url";
+import { fitModelToSize } from "../scene/BoundingBox";
 
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
@@ -56,7 +57,7 @@ async function initGLTFScene(
   const scene = new Node3D();
 
   // 2. 初始化相机与轨道控制器（近距离观察高精度模型）
-  camera = new PerspectiveCamera(45, gpu.aspect, 0.1, 100);
+  camera = new PerspectiveCamera(65, gpu.aspect, 0.1, 100);
   camera.setPosition(0, 0.4, 3.8).lookAt(0, 0, 0);
   controls = new OrbitControls(camera);
   controls.minRadius = 1.2;
@@ -80,9 +81,8 @@ async function initGLTFScene(
 
   // 4. 使用 GLTFLoader 异步加载外部 .glb 高精度模型
   const loader = new GLTFLoader(gpu.device);
-  //   const helmetUrl = "/models/DamageHelmet.glb";
-
-  const modelRoot = await loader.load(helmetUrl);
+  const rawRoot = await loader.load(helmetUrl);
+  const modelRoot = fitModelToSize(rawRoot, 2.0);
   modelRoot.setScale(1.2, 1.2, 1.2);
   scene.add(modelRoot);
 

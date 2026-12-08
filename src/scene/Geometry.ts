@@ -43,7 +43,7 @@ export class Geometry {
   private cachedLayouts: GPUVertexBufferLayout[] = [];
   private isLayoutDirty = true;
 
-  // 保存cpu侧的顶点位置，方便计算包围盒
+  // 保存cpu侧的顶点数据，通常用于存储外部加载的模型，用来计算包围盒
   private positionData: Float32Array | null = null;
 
   constructor(device: GPUDevice) {
@@ -72,24 +72,27 @@ export class Geometry {
     customLocation?: number,
   ): this {
     if (name === "position") {
-      this.positionData = data; // 记录顶点位置信息便于计算天包围盒
+      this.positionData = data; // 记录cpu端顶点位置信息便于计算天包围盒
     }
     const shaderLocation = customLocation ?? ATTRIBUTE_LOCATIONS[name];
     if (shaderLocation === undefined) {
       throw new Error(`未知的顶点属性 "${name}"，请传入 customLocation`);
     }
 
-    const arrayStride = itemSize * 4;
+    const arrayStride = itemSize * 4; //计算步长
     const format: GPUVertexFormat =
-      itemSize === 1 ? "float32" : (`float32x${itemSize}` as GPUVertexFormat);
+      itemSize === 1 ? "float32" : (`float32x${itemSize}` as GPUVertexFormat); // 设置单次顶点索引长度
 
-    // 如果已存在同名属性，复用其槽位编号并销毁旧缓冲
+    // 如果已存在同名属性，复用其槽位编号
     const existing = this.attributes.get(name);
     const slot = existing ? existing.slot : this.attributes.size;
+
+    // 销毁旧缓冲
     if (existing) {
       existing.buffer.destroy();
     }
 
+    // 重建缓冲
     const buffer = new VertexBuffer(
       this.device,
       data,
@@ -97,7 +100,7 @@ export class Geometry {
       `geometry_${name}`,
     );
 
-    // 顶点缓存布局
+    // 设置顶点缓冲布局
     const layout: GPUVertexBufferLayout = {
       arrayStride,
       stepMode: "vertex",
@@ -110,6 +113,7 @@ export class Geometry {
       ],
     };
 
+    // 设置几何体的属性
     this.attributes.set(name, {
       name,
       slot,
@@ -119,6 +123,7 @@ export class Geometry {
       layout,
     });
 
+    // 将缓冲布局的标记设置为true
     this.isLayoutDirty = true;
     return this;
   }

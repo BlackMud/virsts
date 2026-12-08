@@ -2,16 +2,35 @@ import { mat4, vec3, type Vec3 } from "wgpu-matrix";
 import { Node3D } from "./Node3D";
 import { Mesh } from "./Mesh";
 
+/**
+ * 包装盒的数学计算总共分三步：
+ * 1.遍历模型的所有顶点并转换到模型根节点的局部空间（Geometry.ts中的positionData):
+ *     外部模型往往由几十个子网格（头部、身体、武器）通过多层 Node3D 拼装而成。我们先更新模型内部的层级矩阵，
+ *     把每个子网格的顶点变换到 modelRoot 的统一局部空间，记录所有顶点的最小坐标 min(x, y, z) 和最大坐标 max(x, y, z)。
+ *     实际上就是计算最左(minX)，最下(minY)，最后(minZ)和最右maxX,最上maxY,最前MaxZ六个分量
+ * 2.计算几何中心与最大边长
+ *     几何中心: center = (min+max)/2
+ *     最大边长: size = max - min  取size中最长的一条边 maxExtend = max(size.x,size.y,size.z)
+ *
+ */
+
 export class Box3 {
   public readonly min: Vec3 = vec3.fromValues(Infinity, Infinity, Infinity);
   public readonly max: Vec3 = vec3.fromValues(-Infinity, -Infinity, -Infinity);
 
+  /**
+   * 初始化最小和最大坐标为空
+   */
   makeEmpty(): this {
     vec3.set(Infinity, Infinity, Infinity, this.min);
     vec3.set(-Infinity, -Infinity, -Infinity, this.max);
     return this;
   }
 
+  /**
+   * 判断是否已经设置了坐标值
+   * @returns
+   */
   isEmpty(): boolean {
     return (
       (this.max.at(0) ?? -1) < (this.min.at(0) ?? 0) ||
@@ -20,6 +39,14 @@ export class Box3 {
     );
   }
 
+  /**
+   * 计算并设置模型坐标的最小值和最大值
+   *
+   * @param x - 传入顶点位置x的值
+   * @param y - 传入顶点位置y的值
+   * @param z - 传入顶点位置z的值
+   * @returns 返回模型的实例
+   */
   expandByPoint(x: number, y: number, z: number): this {
     const minX = Math.min(this.min.at(0) ?? Infinity, x);
     const minY = Math.min(this.min.at(1) ?? Infinity, y);
@@ -34,6 +61,11 @@ export class Box3 {
     return this;
   }
 
+  /**
+   * 获取模型局部中心的坐标值
+   * @param out - moodRoot的局部坐标中心
+   * @returns
+   */
   getCenter(out: Vec3 = vec3.create()): Vec3 {
     if (this.isEmpty()) return vec3.set(0, 0, 0, out);
     const cx = ((this.min.at(0) ?? 0) + (this.max.at(0) ?? 0)) * 0.5;
@@ -42,6 +74,11 @@ export class Box3 {
     return vec3.set(cx, cy, cz, out);
   }
 
+  /**
+   * 获取模型的尺寸
+   * @param out - 输出模型的尺寸，相当于模型的总宽度，总高度，和总深度
+   * @returns
+   */
   getSize(out: Vec3 = vec3.create()): Vec3 {
     if (this.isEmpty()) return vec3.set(0, 0, 0, out);
     const sx = (this.max.at(0) ?? 0) - (this.min.at(0) ?? 0);

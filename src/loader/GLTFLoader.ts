@@ -17,6 +17,8 @@ interface GLTFJson {
     scale?: [number, number, number];
     matrix?: number[];
   }>;
+
+  //模型网格
   meshes?: Array<{
     name?: string;
     primitives: Array<{
@@ -25,6 +27,8 @@ interface GLTFJson {
       material?: number;
     }>;
   }>;
+
+  // 材质
   materials?: Array<{
     name?: string;
     doubleSided?: boolean;
@@ -34,12 +38,18 @@ interface GLTFJson {
       baseColorTexture?: { index: number };
     };
   }>;
+
+  // 纹理缓冲区
   textures?: Array<{ source?: number }>;
+
+  // 贴图
   images?: Array<{
     bufferView?: number;
     mimeType?: string;
     uri?: string;
   }>;
+
+  // 访问器
   accessors?: Array<{
     bufferView?: number;
     byteOffset?: number;
@@ -47,6 +57,8 @@ interface GLTFJson {
     count: number;
     type: "SCALAR" | "VEC2" | "VEC3" | "VEC4" | "MAT4";
   }>;
+
+  // 缓冲区视图
   bufferViews?: Array<{
     buffer: number;
     byteOffset?: number;
@@ -137,6 +149,12 @@ export class GLTFLoader {
     return this.buildScene(jsonChunk, binChunk);
   }
 
+  /**
+   * 构建场景
+   * @param gltf
+   * @param bin
+   * @returns
+   */
   private async buildScene(gltf: GLTFJson, bin: Uint8Array): Promise<Node3D> {
     // 1. 预解码所有内嵌纹理图片
     const loadedTextures: Array<Texture2D | null> = [];
@@ -168,12 +186,7 @@ export class GLTFLoader {
     if (gltf.materials) {
       for (const matDef of gltf.materials) {
         const pbr = matDef.pbrMetallicRoughness;
-        const defaultColor = new Array(1, 1, 1, 1) as [
-          number,
-          number,
-          number,
-          number,
-        ];
+        const defaultColor: [number, number, number, number] = [1, 1, 1, 1]; // 默认纹理颜色纯白色
         const colorFactor = pbr?.baseColorFactor ?? defaultColor;
         let mapTex: Texture2D | null = null;
 
@@ -183,13 +196,6 @@ export class GLTFLoader {
             mapTex = loadedTextures.at(texDef.source) ?? null;
           }
         }
-
-        // const mat = new LambertMaterial({
-        //   color: colorFactor,
-        //   map: mapTex,
-        //   cullMode: matDef.doubleSided ? "none" : "back",
-        //   transparent: matDef.alphaMode === "BLEND",
-        // });
 
         // 高光反射材质
         const mat = new PhongMaterial({
@@ -206,7 +212,9 @@ export class GLTFLoader {
       }
     }
 
-    const fallbackMatColor = [0.85, 0.85, 0.85, 1];
+    const fallbackMatColor: [number, number, number, number] = [
+      0.85, 0.85, 0.85, 1,
+    ];
     const defaultMaterial = new LambertMaterial({ color: fallbackMatColor });
 
     // 3. 构建网格列表
@@ -326,6 +334,13 @@ export class GLTFLoader {
     return rootNode;
   }
 
+  /**
+   * 通过访问器读取
+   * @param gltf
+   * @param bin
+   * @param accessorIdx
+   * @returns
+   */
   private readAccessorAsFloat32(
     gltf: GLTFJson,
     bin: Uint8Array,
