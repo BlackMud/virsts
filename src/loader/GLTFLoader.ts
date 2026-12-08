@@ -10,6 +10,41 @@ import {
 } from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
 
+/** 标准的glb文件 物理二进制结构严格由以下 3 个部分 首尾相连组成（全部采用小端序 Little-Endian）：
+┌────────────────────────────────────────────────────────────────┐
+│ 1. 文件头 Header（固定 12 字节）                                 │
+│    • magic (4B): 0x46546C67（ASCII 字符 "glTF"）                │
+│    • version (4B): 2（代表 glTF 2.0 版本）                      │
+│    • length (4B): 整个 .glb 文件的总字节大小                     │
+├────────────────────────────────────────────────────────────────┤
+│ 2. 数据块 0：JSON 描述块（目录说明书）                           │
+│    • chunkLength (4B) + chunkType(4B): 0x4E4F534A ("JSON")    │
+│    • chunkData: UTF-8 JSON 字符串（不足 4 字节对齐用空格补齐）   │
+├────────────────────────────────────────────────────────────────┤
+│ 3. 数据块 1：BIN 二进制数据块（原始字节仓库）                     │
+│    • chunkLength (4B) + chunkType(4B): 0x004E4942 ("BIN")      │
+│    • chunkData: 顶点坐标、法线、UV、索引、PNG/JPG 贴图原始字节流  │
+└────────────────────────────────────────────────────────────────┘
+ 
+glTF 2.0 规范直接沿用的 OpenGL / WebGL 数据类型枚举常量
+用来告诉解析器：“二进制 buffer 里的单个数字占几个字节（Byte）、是什么数据类型”。
+________________________________________________________________________________________________________________________________
+|常量代号   |	十六进制  |    对应的 OpenGL / WebGL 名称   |占几个字节|	对应的JS TypedArray类型	|     常见用途                      |
+|__________|__________|_________________________________|_________|_________________________|__________________________________|
+|5120	     |0x1400	  |BYTE（有符号8位整数）	           |  1 字节  |   Int8Array   	        |  压缩法线或权重                   | 
+|__________|__________|________________________________|__________|_________________________|__________________________________|
+|5121	     |0x1401	  |UNSIGNED_BYTE（无符号8 位整数）	 |  1 字节	|   Uint8Array	          |  顶点颜色、骨骼编号、超小索引      |
+|__________|__________|_________________________________|_________|_________________________|__________________________________|
+|5122	     |0x1402	  |SHORT（有符号 16 位整数）	       |  2 字节	|   Int16Array	          |  量化压缩坐标                     |
+|__________|__________|_________________________________|_________|_________________________|__________________________________|
+|5123	     |0x1403	  |UNSIGNED_SHORT（无符号 16 位整数）|  2 字节	|   Uint16Array	          |  最常用的三角形索引 (indices)     |
+|__________|__________|_________________________________|_________|_________________________|__________________________________|
+|5125	     |0x1405	  |UNSIGNED_INT（无符号 32 位整数）	 |  4 字节	|   Uint32Array	          | 超大模型（顶点数 > 65535）的索引   |
+|__________|__________|_________________________________|_________|_________________________|__________________________________|
+|5126	     |0x1406	  |FLOAT（32位单精度浮点数           |  4 字节  |   Float32Array	        |  顶点位置、法线、UV、变换矩阵      |
+|__________|__________|_________________________________|_________|_________________________|__________________________________|
+*/
+
 export interface GLTFMaterialContext {
   name: string;
   color: [number, number, number, number];
@@ -92,7 +127,6 @@ interface GLTFJson {
   }>;
 }
 
-// 设置对应的组件编号
 const COMPONENT_SIZE: Record<number, number> = {
   5120: 1,
   5121: 1,
@@ -159,17 +193,16 @@ export class GLTFLoader {
       throw new Error(`不支持的 glTF 版本: ${version}`);
     }
 
-    // 模型数据头部字节偏移起始地址编号
+    // 模型数据块偏移起始地址编号
     let offset = 12;
-    let jsonChunk: GLTFJson | null = null;
-    let binChunk: Uint8Array | null = null;
-
+    let jsonChunk: GLTFJson | null = null; //数据块0
+    let binChunk: Uint8Array | null = null; //数据块1
     while (offset < buffer.byteLength) {
-      const chunkLength = view.getUint32(offset, true); // 从字节索引编号12开始，第一个unit32 4字节 记录的是数据头部的字节总长度
-      const chunkType = view.getUint32(offset + 4, true); // 第二个unit32 记录了头部数据的类型
-      const chunkData = new Uint8Array(buffer, offset + 8, chunkLength); //创建一个unit8 buffer用来存储整个头部数据
+      const chunkLength = view.getUint32(offset, true); // 从字节索引编号12开始，第一个unit32 4字节 记录的是数据块的总字节长度
+      const chunkType = view.getUint32(offset + 4, true); // 第二个unit32 记录了数据块的类型
+      const chunkData = new Uint8Array(buffer, offset + 8, chunkLength); //创建一个unit8 buffer用来存储块数据
 
-      // 解析数据块头部类型，判断是json格式参数还是bin格式
+      // 解析数据块，判断是json格式参数还是bin格式
       if (chunkType === 0x4e4f534a) {
         const text = new TextDecoder("utf-8").decode(chunkData);
         jsonChunk = JSON.parse(text) as GLTFJson;
