@@ -57,9 +57,7 @@ export abstract class DynamicBufferBase implements IGPUBuffer {
    */
   private allocateStorage(newCapacity: number): void {
     const oldData = this.data;
-    if (this.bufferWrapper) {
-      this.bufferWrapper.destroy();
-    }
+    const oldWrapper = this.bufferWrapper;
 
     this.capacity = newCapacity;
     const totalBytes = this.capacity * this.elementByteSize;
@@ -79,6 +77,11 @@ export abstract class DynamicBufferBase implements IGPUBuffer {
     }
 
     this.onBufferReallocated();
+    if (oldWrapper) {
+      this.device.queue.onSubmittedWorkDone().then(() => {
+        oldWrapper.destroy();
+      });
+    }
   }
 
   /**
