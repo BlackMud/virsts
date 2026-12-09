@@ -11,4 +11,18 @@ export class Mesh extends Node3D {
     this.geometry = geometry;
     this.material = material;
   }
+
+  public override destroySelf(_destroyedResources: Set<unknown>): void {
+    // 1. 去重销毁几何体
+    if (!_destroyedResources.has(this.geometry)) {
+      _destroyedResources.add(this.geometry);
+      this.geometry.destroy();
+    }
+
+    // 2。 去重销毁材质
+    if (!_destroyedResources.has(this.material)) {
+      _destroyedResources.add(this.material);
+      this.material.destroy();
+    }
+  }
 }

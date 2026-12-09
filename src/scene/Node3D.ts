@@ -115,4 +115,22 @@ export class Node3D {
       child.traverse(callback);
     }
   }
+
+  /**
+   * 供子类重写的单节点资源清理钩子
+   */
+  protected destroySelf(_destroyedResources: Set<unknown>): void {
+    // 纯容器节点没有显存资源，默认空实现
+  }
+
+  /**
+   * 递归销毁整棵子树的所有子孙节点资源（支持共享资源去重）
+   */
+  dispose(destroyedResources = new Set<unknown>()): void {
+    for (const child of this.children) {
+      child.dispose(destroyedResources);
+    }
+    this.destroySelf(destroyedResources);
+    this.children.length = 0;
+  }
 }
