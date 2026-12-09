@@ -3,7 +3,7 @@ import { GPUContext, type RenderCanvas } from "../core/GPUContext";
 import { Node3D } from "../scene/Node3D";
 import { PerspectiveCamera } from "../scene/Camera";
 import { Geometry } from "../scene/Geometry";
-import { BasicMaterial } from "../scene/Material";
+import { BasicMaterial, PhongMaterial } from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
 import { PointLight } from "../scene/Light";
 import { ForwardRenderer } from "../renderer/ForwardRenderer";
@@ -45,16 +45,32 @@ async function initGLTFScene(
   renderer.clearColor = { r: 0.06, g: 0.07, b: 0.1, a: 1.0 };
 
   // 1. 配置三点布光：一盏柔和的斜上方平行光 + 两盏彩色环绕点光源
-  renderer.directionalLight.setDirection(0.4, 1.0, 0.5);
-  renderer.directionalLight.intensity = 0.7;
-  renderer.ambientIntensity = 0.15;
+  renderer.directionalLight.setDirection(0.8, 1.0, 0.5);
+  renderer.directionalLight.intensity = 1.2;
+  //   renderer.ambientIntensity = 0.15;
 
-  const warmLight = new PointLight([2.5, 1.0, 0], [1.0, 0.75, 0.35], 3.5);
-  const coolLight = new PointLight([-2.5, -0.5, 0], [0.25, 0.65, 1.0], 3.5);
+  const warmLight = new PointLight([2.5, 1.0, 0], [1.0, 0.75, 0.35], 0.8);
+  const coolLight = new PointLight([-2.5, -0.5, 0], [0.25, 0.65, 1.0], 0.8);
   renderer.addPointLight(warmLight);
   renderer.addPointLight(coolLight);
 
   const scene = new Node3D();
+
+  // 2. 创建平面几何体（默认竖直立在 XY 平面，法线朝 +Z）
+  const groundGeo = Geometry.createPlane(gpu.device, 12, 12);
+  // 3. 使用 PhongMaterial（内含 calcShadow 阴影采样，可将高光调弱呈现哑光地面质感）
+  const groundMat = new PhongMaterial({
+    color: [0.65, 0.68, 0.72, 1.0],
+    shininess: 8,
+    specularStrength: 0.1,
+    cullMode: "none",
+  });
+
+  // 4. 组装地面 Mesh：绕 X 轴旋转 -90°（-Math.PI / 2）放平，并下移到头盔正下方 -1.2 米处
+  const ground = new Mesh(groundGeo, groundMat).setPosition(0, -1.2, 0);
+  // .setRotation(-Math.PI / 2, 0, 0)
+
+  scene.add(ground);
 
   // 2. 初始化相机与轨道控制器（近距离观察高精度模型）
   camera = new PerspectiveCamera(65, gpu.aspect, 0.1, 100);
@@ -82,10 +98,12 @@ async function initGLTFScene(
   // 4. 使用 GLTFLoader 异步加载外部 .glb 高精度模型
   const loader = new GLTFLoader(gpu.device);
   const rawRoot = await loader.load(helmetUrl);
-  const modelRoot = fitModelToSize(rawRoot, 2.0);
-  modelRoot.setScale(1.2, 1.2, 1.2);
+  const modelRoot = fitModelToSize(rawRoot, 2.2);
+  modelRoot.setScale(1.0, 1.0, 1.0).setPosition(0.0, 1.0, 0.0);
+
   scene.add(modelRoot);
 
+  //renderer.enableShadows = false; //关闭阴影
   // 5. 渲染主循环
   function animate(timeMs: number): void {
     if (!gpu || !camera || !controls) return;
@@ -108,6 +126,7 @@ async function initGLTFScene(
     coolOrb.setPosition(cx, cy, cz);
 
     controls.update();
+
     renderer.render(scene, camera);
     requestAnimationFrame(animate);
   }

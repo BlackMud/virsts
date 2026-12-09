@@ -2,7 +2,7 @@ import { GPUContext } from "../core/GPUContext";
 import { PipelineCache } from "../core/PipelineCache";
 import { UniformBuffer, DynamicStorageBuffer } from "../core/buffer";
 import { Node3D } from "../scene/Node3D";
-import { PerspectiveCamera } from "../scene/Camera";
+import { OrthographicCamera, PerspectiveCamera } from "../scene/Camera";
 import { Mesh } from "../scene/Mesh";
 import { DirectionalLight, PointLight } from "../scene/Light";
 import { mat4 } from "wgpu-matrix";
@@ -48,19 +48,96 @@ export class ForwardRenderer {
 
   public clearColor: GPUColorDict = { r: 0.08, g: 0.1, b: 0.14, a: 1.0 };
 
+  // 阴影系统资源
+  public enableShadows = true;
+  public shadowMapSize = 2048;
+  private readonly shadowCamera: OrthographicCamera;
+  private readonly shadowDepthTexture: GPUTexture;
+  private readonly shadowDepthView: GPUTextureView;
+  private readonly shadowSampler: GPUSampler;
+  private readonly shadowLightUBO: UniformBuffer;
+  private readonly shadowBindGroupLayout: GPUBindGroupLayout;
+  private readonly shadowBindGroup: GPUBindGroup;
+  private readonly shadowPipelineLayout: GPUPipelineLayout;
+
+  // 极简深度通道着色器（不需要片元着色器！硬件自动写入深度缓冲）
+  private static readonly shadowShaderCode = /* wgsl */ `
+    struct ShadowFrame {
+      lightViewProj: mat4x4<f32>,
+    };
+    struct ObjectMatrices {
+      model: mat4x4<f32>,
+      normalMatrix: mat4x4<f32>,
+    };
+
+    @group(0) @binding(0) var<uniform> shadowFrame: ShadowFrame;
+    @group(1) @binding(0) var<storage, read> objects: array<ObjectMatrices>;
+
+    @vertex
+    fn vs_main(
+      @location(0) position: vec3<f32>,
+      @builtin(instance_index) instanceIdx: u32
+    ) -> @builtin(position) vec4<f32> {
+      let model = objects[instanceIdx].model;
+      return shadowFrame.lightViewProj * model * vec4<f32>(position, 1.0);
+    }
+  `;
+
   constructor(gpu: GPUContext) {
     this.gpu = gpu;
     this.device = gpu.device;
     this.pipelineCache = new PipelineCache(this.device);
 
-    // 1. 初始化 @group(0) 全局 UBO (32 floats = 128 bytes):
+    // 1. 初始化阴影正交相机（覆盖 [-8, 8] 范围）与 2048x2048 深度贴图
+    this.shadowCamera = new OrthographicCamera(-8, 8, -8, 8, 0.5, 40);
+    this.shadowDepthTexture = this.device.createTexture({
+      label: "ShadowMap Depth Texture",
+      size: [this.shadowMapSize, this.shadowMapSize, 1],
+      format: "depth32float",
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.shadowDepthView = this.shadowDepthTexture.createView();
+
+    // 硬件比较采样器（实现自动深度对比与 PCF 软阴影过滤）
+    this.shadowSampler = this.device.createSampler({
+      label: "ShadowMap Comparison Sampler",
+      compare: "less",
+      magFilter: "linear",
+      minFilter: "linear",
+    });
+
+    // ShadowPass 专用资源
+    this.shadowLightUBO = new UniformBuffer(
+      this.device,
+      16,
+      "ShadowPass LightVP UBO",
+    );
+    this.shadowBindGroupLayout = this.device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX,
+          buffer: { type: "uniform" },
+        },
+      ],
+    });
+    this.shadowBindGroup = this.device.createBindGroup({
+      layout: this.shadowBindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.shadowLightUBO.buffer } },
+      ],
+    });
+
+    // 2. 扩充主渲染通道的 @group(0) Frame UBO 为 48 floats (192 bytes):
     // [0..15]:  viewProj (mat4x4)
-    // [16..19]: cameraPos.xyz + pointLightCount (u32 bitcast)
-    // [20..23]: dirLightDirection.xyz + dirLightIntensity
-    // [24..27]: dirLightColor.rgb + ambientIntensity
+    // [16..31]: lightViewProj (mat4x4) <-- 新增：用于把像素转换到太阳空间查阴影！
+    // [32..35]: cameraPos.xyz + pointLightCount
+    // [36..39]: dirLightDirection.xyz + dirLightIntensity
+    // [40..43]: dirLightColor.rgb + ambientIntensity
     this.frameUBO = new UniformBuffer(
       this.device,
-      32,
+      48,
       "ForwardRenderer Frame UBO",
     );
 
@@ -73,9 +150,9 @@ export class ForwardRenderer {
       "ForwardRenderer PointLights Storage",
     );
 
-    // 3. 创建包含 binding 0 (UBO) 和 binding 1 (Storage) 的 @group(0) 布局
+    // 主通道 @group(0) 新增 binding 2 (shadowMap) 与 binding 3 (shadowSampler)
     this.frameBindGroupLayout = this.device.createBindGroupLayout({
-      label: "ForwardRenderer @group(0) multi-light layout",
+      label: "ForwardRenderer @group(0) shadow-multi-light layout",
       entries: [
         {
           binding: 0,
@@ -86,6 +163,16 @@ export class ForwardRenderer {
           binding: 1,
           visibility: GPUShaderStage.FRAGMENT,
           buffer: { type: "read-only-storage" },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "depth" },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.FRAGMENT,
+          sampler: { type: "comparison" },
         },
       ],
     });
@@ -98,6 +185,13 @@ export class ForwardRenderer {
       false,
       "ForwardRenderer Model Matrices",
     );
+
+    this.shadowPipelineLayout = this.device.createPipelineLayout({
+      bindGroupLayouts: [
+        this.shadowBindGroupLayout,
+        this.modelStorage.bindGroupLayout,
+      ],
+    });
   }
 
   addPointLight(light: PointLight): this {
@@ -109,7 +203,17 @@ export class ForwardRenderer {
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
 
-    // 1. 写入多点光源数据到 DynamicStorageBuffer
+    // 1. 将阴影正交相机摆放在平行光方向上（距离原点 18 米俯瞰场景）
+    const lx = (this.directionalLight.direction.at(0) ?? 0.5) * 18;
+    const ly = (this.directionalLight.direction.at(1) ?? 1.0) * 18;
+    const lz = (this.directionalLight.direction.at(2) ?? 0.6) * 18;
+    this.shadowCamera.setPosition(lx, ly, lz).lookAt(0, 0, 0);
+    this.shadowCamera.updateCameraMatrices();
+
+    this.shadowLightUBO.set(this.shadowCamera.viewProjectionMatrix, 0);
+    this.shadowLightUBO.upload();
+
+    // 2. 更新多点光源并重建 @group(0) BindGroup（包含 shadowDepthView 和 shadowSampler）
     this.pointLightStorage.resetFrame();
     for (const light of this.pointLights) {
       this.pointLightPack[0] = light.position.at(0) ?? 0;
@@ -119,7 +223,7 @@ export class ForwardRenderer {
       this.pointLightPack[4] = light.color[0];
       this.pointLightPack[5] = light.color[1];
       this.pointLightPack[6] = light.color[2];
-      this.pointLightPack[7] = 0; // padding
+      this.pointLightPack[7] = 0;
       this.pointLightStorage.push(this.pointLightPack);
     }
     this.pointLightStorage.upload();
@@ -138,21 +242,27 @@ export class ForwardRenderer {
             binding: 1,
             resource: { buffer: this.pointLightStorage.rawBuffer },
           },
+          {
+            binding: 2,
+            resource: this.shadowDepthView,
+          }, // 直接传 this.shadowDepthView
+          { binding: 3, resource: this.shadowSampler },
         ],
       });
       this.lastLightBufferRef = this.pointLightStorage.rawBuffer;
     }
 
-    // 2. 写入相机、平行光与点光源总数到 Frame UBO
-    this.frameUBO.set(camera.viewProjectionMatrix, 0);
+    // 3. 写入主渲染通道 Frame UBO (48 floats)
+    this.frameUBO.set(camera.viewProjectionMatrix, 0); // 0..15  (viewProj)
+    this.frameUBO.set(this.shadowCamera.viewProjectionMatrix, 16); // 16..31 (lightViewProj)
     this.frameUBO.set(
       [
         camera.worldMatrix.at(12) ?? 0,
         camera.worldMatrix.at(13) ?? 0,
         camera.worldMatrix.at(14) ?? 0,
-        this.pointLights.length, // 存入点光源数量
+        this.pointLights.length,
       ],
-      16,
+      32,
     );
     this.frameUBO.set(
       [
@@ -161,7 +271,7 @@ export class ForwardRenderer {
         this.directionalLight.direction.at(2) ?? 0.6,
         this.directionalLight.intensity,
       ],
-      20,
+      36,
     );
     this.frameUBO.set(
       [
@@ -170,11 +280,11 @@ export class ForwardRenderer {
         this.directionalLight.color[2],
         this.ambientIntensity,
       ],
-      24,
+      40,
     );
     this.frameUBO.upload();
 
-    // 3. 收集并上传所有物体模型矩阵
+    // 4. 收集物体模型矩阵与法线矩阵
     const opaqueList: RenderItem[] = [];
     const transparentList: RenderItem[] = [];
     this.modelStorage.resetFrame();
@@ -182,27 +292,59 @@ export class ForwardRenderer {
     scene.traverse((node) => {
       if (!node.visible) return;
       if (node instanceof Mesh) {
-        // 1. 计算法线矩阵: normalMatrix = transpose(invert(modelMatrix))
         mat4.invert(node.worldMatrix, this.tempNormalMat);
         mat4.transpose(this.tempNormalMat, this.tempNormalMat);
-
-        // 2. 打包写入前 16 个 float (modelMatrix) 和后 16 个 float (normalMatrix)
         this.objectDataPack.set(node.worldMatrix, 0);
         this.objectDataPack.set(this.tempNormalMat, 16);
-
         const modelIndex = this.modelStorage.push(this.objectDataPack);
         const item: RenderItem = { mesh: node, modelIndex };
-        if (node.material.transparent) {
-          transparentList.push(item);
-        } else {
-          opaqueList.push(item);
-        }
+        if (node.material.transparent) transparentList.push(item);
+        else opaqueList.push(item);
       }
     });
     this.modelStorage.upload();
 
     // 4. 录制绘制指令
     const encoder = this.device.createCommandEncoder();
+
+    // ========================================================================
+    // Pass 1: 阴影深度通道（从太阳视角把不透明物体的深度写入 shadowDepthView）
+    // ========================================================================
+    if (this.enableShadows) {
+      const shadowPass = encoder.beginRenderPass({
+        label: "ShadowMap Pass",
+        colorAttachments: [], // 不画颜色！纯写深度！
+        depthStencilAttachment: {
+          view: this.shadowDepthView,
+          depthClearValue: 1.0,
+          depthLoadOp: "clear",
+          depthStoreOp: "store",
+        },
+      });
+
+      shadowPass.setBindGroup(0, this.shadowBindGroup);
+      shadowPass.setBindGroup(1, this.modelStorage.group);
+
+      for (const item of opaqueList) {
+        const { mesh, modelIndex } = item;
+        const shadowPipeline = this.pipelineCache.getRenderPipeline({
+          label: "ShadowDepthPipeline",
+          layout: this.shadowPipelineLayout,
+          shaderCode: ForwardRenderer.shadowShaderCode,
+          vertexBuffers: mesh.geometry.getVertexBufferLayouts(),
+          depthFormat: "depth32float",
+          cullMode: "front", // 正面剔除（仅画背面深度）可极大消除阴影粉刺（Shadow Acne）！
+        });
+        shadowPass.setPipeline(shadowPipeline);
+        mesh.geometry.bind(shadowPass);
+        mesh.geometry.draw(shadowPass, 1, modelIndex);
+      }
+      shadowPass.end();
+    }
+
+    // ========================================================================
+    // Pass 2: 主渲染通道（带阴影采样）
+    // ========================================================================
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {

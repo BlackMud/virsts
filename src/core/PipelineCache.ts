@@ -25,7 +25,7 @@ export interface PipelineConfig {
   vertexEntry?: string;
   fragmentEntry?: string;
   vertexBuffers?: GPUVertexBufferLayout[];
-  colorFormat: GPUTextureFormat;
+  colorFormat?: GPUTextureFormat;
   depthFormat?: GPUTextureFormat;
   cullMode?: GPUCullMode;
   topology?: GPUPrimitiveTopology;
@@ -83,16 +83,21 @@ export class PipelineCache {
         entryPoint: config.vertexEntry ?? "vs_main",
         buffers: config.vertexBuffers,
       },
-      fragment: {
-        module: shaderModule,
-        entryPoint: config.fragmentEntry ?? "fs_main",
-        targets: [
-          {
-            format: config.colorFormat,
-            blend: config.blend,
-          },
-        ],
-      },
+      // 仅当明确传入 colorFormat 时才注入 fragment 属性，完美满足严格可选属性检查
+      ...(config.colorFormat
+        ? {
+            fragment: {
+              module: shaderModule,
+              entryPoint: config.fragmentEntry,
+              targets: [
+                {
+                  format: config.colorFormat,
+                  ...(config.blend ? { blend: config.blend } : {}),
+                },
+              ],
+            },
+          }
+        : {}),
       primitive: {
         topology: config.topology ?? "triangle-list",
         cullMode: config.cullMode ?? "back", // 3D 渲染默认开启背面剔除
