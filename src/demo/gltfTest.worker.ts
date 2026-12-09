@@ -43,6 +43,8 @@ async function initGLTFScene(
 
   const renderer = new ForwardRenderer(gpu);
   renderer.clearColor = { r: 0.06, g: 0.07, b: 0.1, a: 1.0 };
+  //renderer.cancelShodowCamlookAt();
+  //renderer.enableShadows = false; //关闭阴影
 
   // 1. 配置三点布光：一盏柔和的斜上方平行光 + 两盏彩色环绕点光源
   renderer.directionalLight.setDirection(0.8, 1.0, 0.5);
@@ -57,7 +59,7 @@ async function initGLTFScene(
   const scene = new Node3D();
 
   // 2. 创建平面几何体（默认竖直立在 XY 平面，法线朝 +Z）
-  const groundGeo = Geometry.createPlane(gpu.device, 12, 12);
+  const groundGeo = Geometry.createPlane(gpu.device, 60, 60);
   // 3. 使用 PhongMaterial（内含 calcShadow 阴影采样，可将高光调弱呈现哑光地面质感）
   const groundMat = new PhongMaterial({
     color: [0.65, 0.68, 0.72, 1.0],
@@ -67,14 +69,14 @@ async function initGLTFScene(
   });
 
   // 4. 组装地面 Mesh：绕 X 轴旋转 -90°（-Math.PI / 2）放平，并下移到头盔正下方 -1.2 米处
-  const ground = new Mesh(groundGeo, groundMat).setPosition(0, -1.2, 0);
+  const ground = new Mesh(groundGeo, groundMat).setPosition(0, -2.2, 0);
   // .setRotation(-Math.PI / 2, 0, 0)
 
   scene.add(ground);
 
   // 2. 初始化相机与轨道控制器（近距离观察高精度模型）
   camera = new PerspectiveCamera(65, gpu.aspect, 0.1, 100);
-  camera.setPosition(0, 0.4, 3.8).lookAt(0, 0, 0);
+  camera.setPosition(0, 2.5, 8.8).lookAt(0, 0, 0);
   controls = new OrbitControls(camera);
   controls.minRadius = 1.2;
 
@@ -100,17 +102,34 @@ async function initGLTFScene(
   const rawRoot = await loader.load(helmetUrl);
   const modelRoot = fitModelToSize(rawRoot, 2.2);
   modelRoot.setScale(1.0, 1.0, 1.0).setPosition(0.0, 1.0, 0.0);
-
   scene.add(modelRoot);
 
-  //renderer.enableShadows = false; //关闭阴影
+  // 预先算好 30° 方向的单位向量与最大移动距离
+  const angleRad = (30 * Math.PI) / 180; // 30度转弧度
+  const dirX = Math.cos(angleRad); // X 轴分量 (≈ 0.866)
+  const dirZ = Math.sin(angleRad); // Z 轴分量 (= 0.5，若想往屏幕里面走可改为 -Math.sin(angleRad))
+  const maxDistance = 20.0; // 最大移动距离 5 米
+
   // 5. 渲染主循环
   function animate(timeMs: number): void {
     if (!gpu || !camera || !controls) return;
     const t = timeMs * 0.001;
 
     // 模型缓慢左右展示旋转
-    modelRoot.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
+    // modelRoot.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
+
+    // 1. 计算当前时刻在 0 ~ 5 米之间的往返距离（两头带自然加减速）
+    const progress = (1 - Math.cos(t * 1.2)) * 0.5; // 0 -> 1 -> 0 循环
+    const currentDist = progress * maxDistance;
+    let hX = dirX * currentDist;
+    let hZ = dirZ * currentDist;
+
+    // console.log(`x:${hX} y:${hZ}`);
+
+    // 2. 更新头盔在 XZ 平面上的位置（Y 轴保持 0 不变）
+    modelRoot.setPosition(hX, 0, -hZ);
+    // 更新阴影相机的观察点位置
+    renderer.shadowCameraTarget.set([hX, 0, -hZ]);
 
     // 两盏彩色点光源一高一低围绕模型交错公转
     const wx = Math.cos(t * 1.1) * 2.4;
@@ -124,7 +143,6 @@ async function initGLTFScene(
     const cz = Math.sin(t * 0.9 + Math.PI) * 2.4;
     coolLight.setPosition(cx, cy, cz);
     coolOrb.setPosition(cx, cy, cz);
-
     controls.update();
 
     renderer.render(scene, camera);

@@ -1,7 +1,8 @@
 import { UniformBuffer } from "../core/buffer";
 import { Texture2D } from "../core/Texture";
 import shaderCode from "../shaders/material.wgsl?raw";
-//import phongShaderCode from "../shaders/phongMatSd.wgsl?raw";
+import lamberShaderCode from "../shaders/lamberMatSd.wgsl?raw";
+import phongShaderCode from "../shaders/phongMatSd.wgsl?raw";
 
 // ============================================================================
 // 材质基类（定义管线状态与 @group(1) 材质资源契约）
@@ -230,108 +231,108 @@ export class LambertMaterial extends Material {
 
   private static layoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
 
-  // private static readonly shaderCode = phongShaderCode;
-  private static readonly shaderCode = /* wgsl */ `
-    // 相机矩阵，摄像机的位置和光源数，光的方向向量和强度
-    struct FrameUniforms {
-      viewProj: mat4x4<f32>,
-      cameraPosAndLightCount: vec4<f32>,
-      dirLightDirAndIntensity: vec4<f32>,
-      dirLightColorAndAmbient: vec4<f32>,
-    };
+  private static readonly shaderCode = lamberShaderCode;
+  // private static readonly shaderCode = /* wgsl */ `
+  //   // 相机矩阵，摄像机的位置和光源数，光的方向向量和强度
+  //   struct FrameUniforms {
+  //     viewProj: mat4x4<f32>,
+  //     cameraPosAndLightCount: vec4<f32>,
+  //     dirLightDirAndIntensity: vec4<f32>,
+  //     dirLightColorAndAmbient: vec4<f32>,
+  //   };
 
-    struct ObjectMatrices {
-      model: mat4x4<f32>,
-      normalMatrix: mat4x4<f32>,
-    };
+  //   struct ObjectMatrices {
+  //     model: mat4x4<f32>,
+  //     normalMatrix: mat4x4<f32>,
+  //   };
 
-    struct PointLight {
-      posAndIntensity: vec4<f32>,
-      colorAndPad: vec4<f32>,
-    };
+  //   struct PointLight {
+  //     posAndIntensity: vec4<f32>,
+  //     colorAndPad: vec4<f32>,
+  //   };
 
-    struct MaterialUniforms {
-      baseColor: vec4<f32>,
-    };
+  //   struct MaterialUniforms {
+  //     baseColor: vec4<f32>,
+  //   };
 
-    @group(0) @binding(0) var<uniform> frame: FrameUniforms;
-    @group(0) @binding(1) var<storage, read> pointLights: array<PointLight>;
+  //   @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+  //   @group(0) @binding(1) var<storage, read> pointLights: array<PointLight>;
 
-    @group(1) @binding(0) var<uniform> mat: MaterialUniforms;
-    @group(1) @binding(1) var baseSampler: sampler;
-    @group(1) @binding(2) var baseMap: texture_2d<f32>;
+  //   @group(1) @binding(0) var<uniform> mat: MaterialUniforms;
+  //   @group(1) @binding(1) var baseSampler: sampler;
+  //   @group(1) @binding(2) var baseMap: texture_2d<f32>;
 
-    @group(2) @binding(0) var<storage, read> models: array<ObjectMatrices>;
+  //   @group(2) @binding(0) var<storage, read> models: array<ObjectMatrices>;
 
-    struct VertexInput {
-      @location(0) position: vec3<f32>,
-      @location(1) normal: vec3<f32>,
-      @location(2) uv: vec2<f32>,
-    };
+  //   struct VertexInput {
+  //     @location(0) position: vec3<f32>,
+  //     @location(1) normal: vec3<f32>,
+  //     @location(2) uv: vec2<f32>,
+  //   };
 
-    struct VertexOutput {
-      @builtin(position) clipPos: vec4<f32>,
-      @location(0) worldPos: vec3<f32>,
-      @location(1) worldNormal: vec3<f32>,
-      @location(2) uv: vec2<f32>,
-    };
+  //   struct VertexOutput {
+  //     @builtin(position) clipPos: vec4<f32>,
+  //     @location(0) worldPos: vec3<f32>,
+  //     @location(1) worldNormal: vec3<f32>,
+  //     @location(2) uv: vec2<f32>,
+  //   };
 
-    @vertex
-    fn vs_main(
-      in: VertexInput,
-      @builtin(instance_index) instanceIdx: u32
-    ) -> VertexOutput {
-      var out: VertexOutput;
-      let obj = models[instanceIdx];
-      let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
-      out.clipPos = frame.viewProj * worldPosition;
-      out.worldPos = worldPosition.xyz;
+  //   @vertex
+  //   fn vs_main(
+  //     in: VertexInput,
+  //     @builtin(instance_index) instanceIdx: u32
+  //   ) -> VertexOutput {
+  //     var out: VertexOutput;
+  //     let obj = models[instanceIdx];
+  //     let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
+  //     out.clipPos = frame.viewProj * worldPosition;
+  //     out.worldPos = worldPosition.xyz;
 
-      // 提取 normalMatrix 左上角 3x3 变换法线，彻底消除非均匀缩放导致的法线倾斜！
-      let nMat3 = mat3x3<f32>(
-        obj.normalMatrix[0].xyz,
-        obj.normalMatrix[1].xyz,
-        obj.normalMatrix[2].xyz
-      );
-      out.worldNormal = nMat3 * in.normal;
-      out.uv = in.uv;
-      return out;
-    }
+  //     // 提取 normalMatrix 左上角 3x3 变换法线，彻底消除非均匀缩放导致的法线倾斜！
+  //     let nMat3 = mat3x3<f32>(
+  //       obj.normalMatrix[0].xyz,
+  //       obj.normalMatrix[1].xyz,
+  //       obj.normalMatrix[2].xyz
+  //     );
+  //     out.worldNormal = nMat3 * in.normal;
+  //     out.uv = in.uv;
+  //     return out;
+  //   }
 
-    @fragment
-    fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+  //   @fragment
+  //   fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
-      // 1:获取贴图颜色
-      let texColor = textureSample(baseMap, baseSampler, in.uv);
+  //     // 1:获取贴图颜色
+  //     let texColor = textureSample(baseMap, baseSampler, in.uv);
 
-      // 2：计算基础底色
-      let albedo = texColor * mat.baseColor;
-      let N = normalize(in.worldNormal);  //获取法向量
+  //     // 2：计算基础底色
+  //     let albedo = texColor * mat.baseColor;
+  //     let N = normalize(in.worldNormal);  //获取法向量
 
-      // 3. 获取环境光亮度并与基础底色albedo相乘得到环境光
-      let ambient = frame.dirLightColorAndAmbient.w;
-      var totalLight = albedo.rgb * ambient;
+  //     // 3. 获取环境光亮度并与基础底色albedo相乘得到环境光
+  //     let ambient = frame.dirLightColorAndAmbient.w;
+  //     var totalLight = albedo.rgb * ambient;
 
-      // 4. 平行光漫反射
-      let dirL = normalize(frame.dirLightDirAndIntensity.xyz); //对光线向量归一化
-      let dirDiff = max(dot(N, dirL), 0.0); // 受光比例
-      totalLight += albedo.rgb * frame.dirLightColorAndAmbient.rgb * frame.dirLightDirAndIntensity.w * dirDiff;
+  //     // 4. 平行光漫反射
+  //     let dirL = normalize(frame.dirLightDirAndIntensity.xyz); //对光线向量归一化
+  //     let dirDiff = max(dot(N, dirL), 0.0); // 受光比例
+  //     totalLight += albedo.rgb * frame.dirLightColorAndAmbient.rgb * frame.dirLightDirAndIntensity.w * dirDiff;
 
-      // 5. 循环累加所有点光源漫反射
-      let lightCount = u32(frame.cameraPosAndLightCount.w);
-      for (var i = 0u; i < lightCount; i = i + 1u) {
-        let light = pointLights[i];
-        let lightVec = light.posAndIntensity.xyz - in.worldPos;
-        let dist = length(lightVec);
-        let L = lightVec / max(dist, 0.0001);
-        let diff = max(dot(N, L), 0.0);
-        let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
-        totalLight += albedo.rgb * light.colorAndPad.rgb * diff * attenuation;
-      }
+  //     // 5. 循环累加所有点光源漫反射
+  //     let lightCount = u32(frame.cameraPosAndLightCount.w);
+  //     for (var i = 0u; i < lightCount; i = i + 1u) {
+  //       let light = pointLights[i];
+  //       let lightVec = light.posAndIntensity.xyz - in.worldPos;
+  //       let dist = length(lightVec);
+  //       let L = lightVec / max(dist, 0.0001);
+  //       let diff = max(dot(N, L), 0.0);
+  //       let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
+  //       totalLight += albedo.rgb * light.colorAndPad.rgb * diff * attenuation;
+  //     }
 
-      return vec4<f32>(totalLight, albedo.a);
-    }
-  `;
+  //     return vec4<f32>(totalLight, albedo.a);
+  //   }
+  // `;
 
   constructor(options: BasicMaterialOptions = {}) {
     super();
@@ -446,150 +447,7 @@ export class PhongMaterial extends Material {
   private isDirty = true;
 
   private static layoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
-
-  private static readonly shaderCode = /* wgsl */ `
-    struct FrameUniforms {
-      viewProj: mat4x4<f32>,
-      lightViewProj: mat4x4<f32>,
-      cameraPosAndLightCount: vec4<f32>,
-      dirLightDirAndIntensity: vec4<f32>,
-      dirLightColorAndAmbient: vec4<f32>,
-    };
-
-    struct PointLight {
-      posAndIntensity: vec4<f32>,
-      colorAndPad: vec4<f32>,
-    };
-
-    struct MaterialUniforms {
-      baseColor: vec4<f32>,
-      specularParams: vec4<f32>,
-    };
-
-    struct ObjectMatrices {
-      model: mat4x4<f32>,
-      normalMatrix: mat4x4<f32>,
-    };
-
-    @group(0) @binding(0) var<uniform> frame: FrameUniforms;
-    @group(0) @binding(1) var<storage, read> pointLights: array<PointLight>;
-    @group(0) @binding(2) var shadowMap: texture_depth_2d;
-    @group(0) @binding(3) var shadowSampler: sampler_comparison;
-
-    @group(1) @binding(0) var<uniform> mat: MaterialUniforms;
-    @group(1) @binding(1) var baseSampler: sampler;
-    @group(1) @binding(2) var baseMap: texture_2d<f32>;
-
-    @group(2) @binding(0) var<storage, read> objects: array<ObjectMatrices>;
-
-    struct VertexInput {
-      @location(0) position: vec3<f32>,
-      @location(1) normal: vec3<f32>,
-      @location(2) uv: vec2<f32>,
-    };
-
-    struct VertexOutput {
-      @builtin(position) clipPos: vec4<f32>,
-      @location(0) worldPos: vec3<f32>,
-      @location(1) worldNormal: vec3<f32>,
-      @location(2) uv: vec2<f32>,
-    };
-
-    @vertex
-    fn vs_main(
-      in: VertexInput,
-      @builtin(instance_index) instanceIdx: u32
-    ) -> VertexOutput {
-      var out: VertexOutput;
-      let obj = objects[instanceIdx];
-      let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
-      out.clipPos = frame.viewProj * worldPosition;
-      out.worldPos = worldPosition.xyz;
-
-      let nMat3 = mat3x3<f32>(
-        obj.normalMatrix[0].xyz,
-        obj.normalMatrix[1].xyz,
-        obj.normalMatrix[2].xyz
-      );
-      out.worldNormal = nMat3 * in.normal;
-      out.uv = in.uv;
-      return out;
-    }
-
-     fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
-      let lightClip = frame.lightViewProj * vec4<f32>(worldPos, 1.0);
-      let ndc = lightClip.xyz / lightClip.w;
-      let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-
-      let bias = max(0.004 * (1.0 - dot(N, L)), 0.0008);
-      let currentDepth = ndc.z - bias;
-      let texelSize = 1.0 / 2048.0;
-
-      // 1. 先在无分支的统一控制流中完成 3x3 采样
-      var visibility = 0.0;
-      for (var y = -1; y <= 1; y = y + 1) {
-        for (var x = -1; x <= 1; x = x + 1) {
-          let offset = vec2<f32>(f32(x), f32(y)) * texelSize;
-          visibility += textureSampleCompare(shadowMap, shadowSampler, shadowUV + offset, currentDepth);
-        }
-      }
-      let shadow = visibility / 9.0;
-
-      // 2. 采样完成后，再判断是否超出阴影贴图边界
-      let outOfBounds = shadowUV.x < 0.0 || shadowUV.x > 1.0 || shadowUV.y < 0.0 || shadowUV.y > 1.0 || ndc.z > 1.0;
-      return select(shadow, 1.0, outOfBounds);
-    }
-
-    fn calcBlinnPhong(
-      N: vec3<f32>,
-      V: vec3<f32>,
-      L: vec3<f32>,
-      radiance: vec3<f32>,
-      albedo: vec3<f32>,
-      shininess: f32,
-      specStrength: f32
-    ) -> vec3<f32> {
-      let diff = max(dot(N, L), 0.0);
-      if (diff <= 0.0) {
-        return vec3<f32>(0.0);
-      }
-      let H = normalize(L + V);
-      let spec = pow(max(dot(N, H), 0.0), shininess) * specStrength;
-      return (albedo * diff + vec3<f32>(spec)) * radiance;
-    }
-
-    @fragment
-    fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-      let texColor = textureSample(baseMap, baseSampler, in.uv);
-      let albedo = texColor * mat.baseColor;
-
-      let N = normalize(in.worldNormal);
-      let V = normalize(frame.cameraPosAndLightCount.xyz - in.worldPos);
-      let shininess = max(mat.specularParams.x, 1.0);
-      let specStrength = mat.specularParams.y;
-
-      let ambient = frame.dirLightColorAndAmbient.w;
-      var totalLight = albedo.rgb * ambient;
-
-      let dirL = normalize(frame.dirLightDirAndIntensity.xyz);
-      let shadowFactor = calcShadow(in.worldPos, N, dirL);
-      let dirRadiance = frame.dirLightColorAndAmbient.rgb * frame.dirLightDirAndIntensity.w;
-      totalLight += calcBlinnPhong(N, V, dirL, dirRadiance, albedo.rgb, shininess, specStrength) * shadowFactor;
-
-      let lightCount = u32(frame.cameraPosAndLightCount.w);
-      for (var i = 0u; i < lightCount; i = i + 1u) {
-        let light = pointLights[i];
-        let lightVec = light.posAndIntensity.xyz - in.worldPos;
-        let dist = length(lightVec);
-        let L = lightVec / max(dist, 0.0001);
-        let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
-        let radiance = light.colorAndPad.rgb * attenuation;
-        totalLight += calcBlinnPhong(N, V, L, radiance, albedo.rgb, shininess, specStrength);
-      }
-
-      return vec4<f32>(totalLight, albedo.a);
-    }
-  `;
+  private static readonly shaderCode = phongShaderCode;
 
   constructor(options: PhongMaterialOptions = {}) {
     super();

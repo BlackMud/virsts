@@ -5,7 +5,7 @@ import { Node3D } from "../scene/Node3D";
 import { OrthographicCamera, PerspectiveCamera } from "../scene/Camera";
 import { Mesh } from "../scene/Mesh";
 import { DirectionalLight, PointLight } from "../scene/Light";
-import { mat4 } from "wgpu-matrix";
+import { mat4, vec3 } from "wgpu-matrix";
 
 interface RenderItem {
   mesh: Mesh;
@@ -51,6 +51,7 @@ export class ForwardRenderer {
   // 阴影系统资源
   public enableShadows = true;
   public shadowMapSize = 2048;
+  public readonly shadowCameraTarget = vec3.fromValues(0, 0, 0); //正交投影相机默认的观察点
   private readonly shadowCamera: OrthographicCamera;
   private readonly shadowDepthTexture: GPUTexture;
   private readonly shadowDepthView: GPUTextureView;
@@ -203,11 +204,16 @@ export class ForwardRenderer {
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
 
-    // 1. 将阴影正交相机摆放在平行光方向上（距离原点 18 米俯瞰场景）
-    const lx = (this.directionalLight.direction.at(0) ?? 0.5) * 18;
-    const ly = (this.directionalLight.direction.at(1) ?? 1.0) * 18;
-    const lz = (this.directionalLight.direction.at(2) ?? 0.6) * 18;
-    this.shadowCamera.setPosition(lx, ly, lz).lookAt(0, 0, 0);
+    // 1. 读取追踪目标点坐标，将阴影正交相机架设在目标点沿太阳方向 18 米处，并死死盯住目标点！
+    const tx = this.shadowCameraTarget.at(0) ?? 0;
+    const ty = this.shadowCameraTarget.at(1) ?? 0;
+    const tz = this.shadowCameraTarget.at(2) ?? 0;
+
+    // 将阴影正交相机摆放在平行光方向上（距离原点 18 米俯瞰场景）
+    const lx = tx + (this.directionalLight.direction.at(0) ?? 0.5) * 18;
+    const ly = ty + (this.directionalLight.direction.at(1) ?? 1.0) * 18;
+    const lz = tz + (this.directionalLight.direction.at(2) ?? 0.6) * 18;
+    this.shadowCamera.setPosition(lx, ly, lz).lookAt(tx, ty, tz);
     this.shadowCamera.updateCameraMatrices();
 
     this.shadowLightUBO.set(this.shadowCamera.viewProjectionMatrix, 0);

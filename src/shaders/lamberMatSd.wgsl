@@ -1,0 +1,130 @@
+struct FrameUniforms {
+    viewProj: mat4x4<f32>,
+    lightViewProj: mat4x4<f32>,
+    cameraPosAndLightCount: vec4<f32>,
+    dirLightDirAndIntensity: vec4<f32>,
+    dirLightColorAndAmbient: vec4<f32>,
+}
+
+struct PointLight {
+    posAndIntensity: vec4<f32>,
+    colorAndPad: vec4<f32>,
+}
+
+struct MaterialUniforms {
+    baseColor: vec4<f32>,
+}
+
+struct ObjectMatrices {
+    model: mat4x4<f32>,
+    normalMatrix: mat4x4<f32>,
+}
+
+@group(0) @binding(0)
+var<uniform> frame: FrameUniforms;
+@group(0) @binding(1)
+var<storage, read> pointLights: array<PointLight>;
+@group(0) @binding(2)
+var shadowMap: texture_depth_2d;
+@group(0) @binding(3)
+var shadowSampler: sampler_comparison;
+
+@group(1) @binding(0)
+var<uniform> mat: MaterialUniforms;
+@group(1) @binding(1)
+var baseSampler: sampler;
+@group(1) @binding(2)
+var baseMap: texture_2d<f32>;
+
+@group(2) @binding(0)
+var<storage, read> objects: array<ObjectMatrices>;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+
+struct VertexOutput {
+    @builtin(position) clipPos: vec4<f32>,
+    @location(0) worldPos: vec3<f32>,
+    @location(1) worldNormal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> VertexOutput {
+    var out: VertexOutput;
+    let obj = objects[instanceIdx];
+    let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
+    out.clipPos = frame.viewProj * worldPosition;
+    out.worldPos = worldPosition.xyz;
+
+    let nMat3 = mat3x3<f32>(
+            obj.normalMatrix[0].xyz,
+            obj.normalMatrix[1].xyz,
+            obj.normalMatrix[2].xyz,
+        );
+    out.worldNormal = nMat3 * in.normal;
+    out.uv = in.uv;
+    return out;
+}
+
+fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
+    let lightClip = frame.lightViewProj * vec4<f32>(worldPos, 1.0);
+    let ndc = lightClip.xyz / lightClip.w;
+    let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+
+    let bias = max(0.004 * (1.0 - dot(N, L)), 0.0008);
+    let currentDepth = ndc.z - bias;
+    let texelSize = 1.0 / 2048.0;
+
+    var visibility = 0.0;
+    for(var y = -1; y <= 1; y = y + 1) {
+        for(var x = -1; x <= 1; x = x + 1) {
+            let offset = vec2<f32>(f32(x), f32(y)) * texelSize;
+            visibility += textureSampleCompare(
+                    shadowMap,
+                    shadowSampler,
+                    shadowUV + offset,
+                    currentDepth,
+                );
+        }
+    }
+    let shadow = visibility / 9.0;
+    let outOfBounds = shadowUV.x < 0.0 || shadowUV.x > 1.0 || shadowUV.y < 0.0 || shadowUV.y > 1.0
+        || ndc.z > 1.0;
+    return select(shadow, 1.0, outOfBounds);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let texColor = textureSample(baseMap, baseSampler, in.uv);
+    let albedo = texColor * mat.baseColor;
+    let N = normalize(in.worldNormal);
+
+    // 1. 环境光
+    let ambient = frame.dirLightColorAndAmbient.w;
+    var totalLight = albedo.rgb * ambient;
+
+    // 2. 平行光漫反射（带 3x3 PCF 实时阴影）
+    let dirL = normalize(frame.dirLightDirAndIntensity.xyz);
+    let shadowFactor = calcShadow(in.worldPos, N, dirL);
+    let dirDiff = max(dot(N, dirL), 0.0);
+    totalLight += albedo.rgb * frame.dirLightColorAndAmbient.rgb * frame.dirLightDirAndIntensity.w
+        * dirDiff * shadowFactor;
+
+    // 3. 多点光源漫反射累加
+    let lightCount = u32(frame.cameraPosAndLightCount.w);
+    for(var i = 0u; i < lightCount; i = i + 1u) {
+        let light = pointLights[i];
+        let lightVec = light.posAndIntensity.xyz - in.worldPos;
+        let dist = length(lightVec);
+        let L = lightVec / max(dist, 0.0001);
+        let diff = max(dot(N, L), 0.0);
+        let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
+        totalLight += albedo.rgb * light.colorAndPad.rgb * diff * attenuation;
+    }
+
+    return vec4<f32>(totalLight, albedo.a);
+}

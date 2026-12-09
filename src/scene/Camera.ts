@@ -98,6 +98,49 @@ export class PerspectiveCamera extends Node3D {
 }
 
 /**
+ * 
+阴影贴图（Shadow Mapping）的两步深度对比原理
+Shadow Mapping 的本质非常简单：“谁离太阳更近，谁就挡住了后面的人”。整个过程严格分为两趟渲染（Two-Pass）：
+text
+================================================================================
+【第一趟 Pass 1：从“太阳正交相机”视角拍照（只记录最近深度，不画颜色）】
+================================================================================
+                        ☀ 太阳 (正交相机)
+                       /        |        \
+                      ▼         ▼         ▼
+                    [0.3]     [0.3]      ...    <-- 射线撞到头盔顶部，距离太阳 0.3
+                   ┌─────────────────┐
+                   │   战损头盔模型    │          <-- 头盔挡住了正下方的地面！
+                   └─────────────────┘
+                      ┆         ┆         ▼
+                      ┆(被挡住) ┆       [0.8]   <-- 射线没撞到头盔，直接打到地面，距离 0.8
+  ────────────────────┴─────────┴─────────┴──────────────────── 地面 (Ground)
+
+  最终生成【阴影深度贴图 ShadowMap】（一张只有 0.0~1.0 数字的黑白深度照片）：
+  ┌───────────────────────────────────────────────────────────┐
+  │ 0.8 │ 0.8 │ 0.3 │ 0.3 │ 0.3 │ 0.8 │ 0.8 │  (头盔区域记录 0.3，地面空旷区记录 0.8)
+  └───────────────────────────────────────────────────────────┘
+
+
+================================================================================
+【第二趟 Pass 2：从“人眼相机”正常画画面，拿着每个像素去查太阳的深度照片】
+================================================================================
+  人眼相机正在渲染地面上的两个像素点：点 A（在头盔正下方）和 点 B（在空旷地面上）
+
+  ▶ 检查地面【点 A】（头盔正下方）：
+    1. 把点 A 的世界坐标乘以 lightViewProj，算出它离太阳的实际距离 = 0.8
+    2. 去查 ShadowMap 对应位置的记录值 = 0.3 （头盔顶部的距离）
+    3. 对比结果：实际距离 (0.8) > 贴图记录值 (0.3) ！
+       ➔ 结论：前面有东西（在 0.3 处）把阳光截胡了！点 A 处于【阴影】中！
+
+  ▶ 检查地面【点 B】（空旷地面）：
+    1. 算出点 B 离太阳的实际距离 = 0.8
+    2. 去查 ShadowMap 对应位置的记录值 = 0.8
+    3. 对比结果：实际距离 (0.8) == 贴图记录值 (0.8) ！
+       ➔ 结论：阳光一路畅通无阻打到了点 B！点 B 处于【明亮受光区】！
+ */
+
+/**
  * 定义一个正交投影相机类
  */
 export class OrthographicCamera extends Node3D {
@@ -108,14 +151,23 @@ export class OrthographicCamera extends Node3D {
   public near: number;
   public far: number;
 
-  public readonly viewMatrix: Mat4 = mat4.create();
-  public readonly projectionMatrix: Mat4 = mat4.create();
-  public readonly viewProjectionMatrix: Mat4 = mat4.create();
+  public readonly viewMatrix: Mat4 = mat4.create(); //视图矩阵
+  public readonly projectionMatrix: Mat4 = mat4.create(); //投影矩阵
+  public readonly viewProjectionMatrix: Mat4 = mat4.create(); //视图投影矩阵
 
-  private useLookAt = false;
-  private readonly targetPoint: Vec3 = vec3.fromValues(0, 0, 0);
-  private readonly upVector: Vec3 = vec3.fromValues(0, 1, 0);
+  public useLookAt = false; // 是否指定观察点
+  private readonly targetPoint: Vec3 = vec3.fromValues(0, 0, 0); // 观察的目标点
+  private readonly upVector: Vec3 = vec3.fromValues(0, 1, 0); // 相机镜头方向的位置
 
+  /**
+   * 设置正交投影相机拍摄的区域，阴影覆盖的区域是一个正方形
+   * @param left - 左边区域的长度
+   * @param right - 右边区域的长度
+   * @param bottom - 下边区域的长度
+   * @param top - 上边区域的长度
+   * @param near - 近剪切面
+   * @param far - 远剪切面
+   */
   constructor(
     left = -10,
     right = 10,
@@ -134,6 +186,10 @@ export class OrthographicCamera extends Node3D {
     this.updateProjectionMatrix();
   }
 
+  /**
+   * 更新正交投影相机的投影矩阵
+   * @returns 返回正交投影相机的实例
+   */
   updateProjectionMatrix(): this {
     // wgpu-matrix 的 mat4.ortho 原生使用 WebGPU 的 [0, 1] 深度范围！
     mat4.ortho(

@@ -76,14 +76,11 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
     let ndc = lightClip.xyz / lightClip.w;
     let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 
-    if shadowUV.x < 0.0 || shadowUV.x > 1.0 || shadowUV.y < 0.0 || shadowUV.y > 1.0 || ndc.z > 1.0 {
-        return 1.0;
-    }
-
     let bias = max(0.004 * (1.0 - dot(N, L)), 0.0008);
     let currentDepth = ndc.z - bias;
     let texelSize = 1.0 / 2048.0;
 
+    // 1. 先在无分支的统一控制流中完成 3x3 采样
     var visibility = 0.0;
     for(var y = -1; y <= 1; y = y + 1) {
         for(var x = -1; x <= 1; x = x + 1) {
@@ -96,7 +93,12 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
                 );
         }
     }
-    return visibility / 9.0;
+    let shadow = visibility / 9.0;
+
+    // 2. 采样完成后，再判断是否超出阴影贴图边界
+    let outOfBounds = shadowUV.x < 0.0 || shadowUV.x > 1.0 || shadowUV.y < 0.0 || shadowUV.y > 1.0
+        || ndc.z > 1.0;
+    return select(shadow, 1.0, outOfBounds);
 }
 
 fn calcBlinnPhong(
