@@ -75,8 +75,9 @@ export abstract class DynamicBufferBase implements IGPUBuffer {
         oldData.subarray(0, Math.min(oldData.length, this.data.length)),
       );
     }
-
     this.onBufferReallocated();
+
+    // 延迟释放显存，等上一帧渲染完成后
     if (oldWrapper) {
       this.device.queue.onSubmittedWorkDone().then(() => {
         oldWrapper.destroy();
