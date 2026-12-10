@@ -180,8 +180,8 @@ export class LambertMaterial extends Material {
 // 3. Blinn-Phong 镜面高光材质（仅扩展 shininess 与 specularStrength 两个特有属性）
 // ============================================================================
 export interface PhongMaterialOptions extends BaseMaterialOptions {
-  shininess?: number;
-  specularStrength?: number;
+  shininess?: number; //光泽度
+  specularStrength?: number; //镜面反射的高光强度
 }
 export class PhongMaterial extends Material {
   public shininess: number;

@@ -2,18 +2,28 @@ struct FrameUniforms {
     viewProj: mat4x4<f32>,
     lightViewProj: mat4x4<f32>,
     cameraPosAndLightCount: vec4<f32>,
-    dirLightDirAndIntensity: vec4<f32>,
-    dirLightColorAndAmbient: vec4<f32>,
+    dirLightDirAndIntensity: vec4<f32>, //平行光强度
+    dirLightColorAndAmbient: vec4<f32>, //环境光
+    spotLightCountAndPad: vec4<f32>, //聚光灯数量
 }
 
+// 点光源
 struct PointLight {
     posAndIntensity: vec4<f32>,
     colorAndPad: vec4<f32>,
 }
 
+// 物体模型和法线矩阵
 struct ObjectMatrices {
     model: mat4x4<f32>,
     normalMatrix: mat4x4<f32>,
+}
+
+// 聚光灯
+struct SpotLight {
+    posAndIntensity: vec4<f32>, // xyz = 位置, w = 强度
+    dirAndInnerCos: vec4<f32>, // xyz = 照射方向, w = cos(innerAngle)
+    colorAndOuterCos: vec4<f32>, // rgb = 颜色, w = cos(outerAngle)
 }
 
 struct PBRUniforms {
@@ -32,6 +42,8 @@ var<storage, read> pointLights: array<PointLight>;
 var shadowMap: texture_depth_2d;
 @group(0) @binding(3)
 var shadowSampler: sampler_comparison;
+@group(0) @binding(4)
+var<storage, read> spotLights: array<SpotLight>;
 
 @group(1) @binding(0)
 var<uniform> mat: PBRUniforms;
@@ -235,6 +247,26 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
         let radiance = light.colorAndPad.rgb * attenuation;
         Lo += evaluatePBR(N, V, L, radiance, albedo, metallic, roughness, F0);
+    }
+
+    // 3.5 动态多聚光灯（手电筒/探照灯光锥）循环贡献
+    let spotCount = u32(frame.spotLightCountAndPad.x);
+    for(var i = 0u; i < spotCount; i = i + 1u) {
+        let spot = spotLights[i];
+        let lightVec = spot.posAndIntensity.xyz - in.worldPos;
+        let dist = length(lightVec);
+        let L = lightVec / max(dist, 0.0001);
+
+        // 计算当前像素方向 (-L) 与聚光灯中心朝向的夹角余弦，并做内外角平滑过渡
+        let spotDir = normalize(spot.dirAndInnerCos.xyz);
+        let theta = dot(-L, spotDir);
+        let coneFactor = smoothstep(spot.colorAndOuterCos.w, spot.dirAndInnerCos.w, theta);
+
+        if coneFactor > 0.0 {
+            let attenuation = spot.posAndIntensity.w / (1.0 + 0.05 * dist + 0.01 * dist * dist);
+            let radiance = spot.colorAndOuterCos.rgb * attenuation * coneFactor;
+            Lo += evaluatePBR(N, V, L, radiance, albedo, metallic, roughness, F0);
+        }
     }
 
     // 4. 自发光贴图累加

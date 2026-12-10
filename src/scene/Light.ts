@@ -1,5 +1,8 @@
 import { vec3, type Vec3 } from "wgpu-matrix";
 
+/**
+ * 平行光/太阳光
+ */
 export class DirectionalLight {
   public readonly direction: Vec3;
   public color: [number, number, number];
@@ -41,5 +44,55 @@ export class PointLight {
   setPosition(x: number, y: number, z: number): this {
     vec3.set(x, y, z, this.position);
     return this;
+  }
+}
+
+/**
+ * 聚光灯
+ */
+export class SpotLight {
+  public readonly position: Vec3;
+  public readonly direction: Vec3;
+  public color: [number, number, number];
+  public intensity: number;
+  public innerAngle: number; // 内圆锥半角（弧度，核心全亮区）
+  public outerAngle: number; // 外圆锥半角（弧度，光锥边缘边界）
+
+  constructor(
+    position: [number, number, number] = [0, 4, 0],
+    direction: [number, number, number] = [0, -1, 0],
+    color: [number, number, number] = [1, 1, 1],
+    intensity = 5.0,
+    innerAngle = Math.PI / 10, // 默认 18° 核心全亮区
+    outerAngle = Math.PI / 6, // 默认 30° 柔和光锥边缘
+  ) {
+    this.position = vec3.fromValues(position[0], position[1], position[2]);
+    this.direction = vec3.normalize(
+      vec3.fromValues(direction[0], direction[1], direction[2]),
+    );
+    this.color = [...color] as [number, number, number];
+    this.intensity = intensity;
+    this.innerAngle = innerAngle;
+    this.outerAngle = outerAngle;
+  }
+
+  setPosition(x: number, y: number, z: number): this {
+    vec3.set(x, y, z, this.position);
+    return this;
+  }
+
+  setDirection(x: number, y: number, z: number): this {
+    vec3.normalize(vec3.fromValues(x, y, z), this.direction);
+    return this;
+  }
+
+  /**
+   * 快捷瞄准方法：自动计算从当前灯位指向目标点的归一化照射方向
+   */
+  lookAt(tx: number, ty: number, tz: number): this {
+    const px = this.position.at(0) ?? 0;
+    const py = this.position.at(1) ?? 0;
+    const pz = this.position.at(2) ?? 0;
+    return this.setDirection(tx - px, ty - py, tz - pz);
   }
 }

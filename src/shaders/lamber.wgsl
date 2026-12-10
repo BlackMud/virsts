@@ -4,11 +4,19 @@ struct FrameUniforms {
     cameraPosAndLightCount: vec4<f32>,
     dirLightDirAndIntensity: vec4<f32>,
     dirLightColorAndAmbient: vec4<f32>,
+    spotLightCountAndPad: vec4<f32>, //聚光灯数量
 }
 
 struct PointLight {
     posAndIntensity: vec4<f32>,
     colorAndPad: vec4<f32>,
+}
+
+// 聚光灯
+struct SpotLight {
+    posAndIntensity: vec4<f32>, // xyz = 位置, w = 强度
+    dirAndInnerCos: vec4<f32>, // xyz = 照射方向, w = cos(innerAngle)
+    colorAndOuterCos: vec4<f32>, // rgb = 颜色, w = cos(outerAngle)
 }
 
 struct ObjectMatrices {
@@ -28,6 +36,8 @@ var<storage, read> pointLights: array<PointLight>;
 var shadowMap: texture_depth_2d;
 @group(0) @binding(3)
 var shadowSampler: sampler_comparison;
+@group(0) @binding(4)
+var<storage, read> spotLights: array<SpotLight>;
 
 @group(1) @binding(0)
 var<uniform> mat: MaterialUniforms;
@@ -124,6 +134,26 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let diff = max(dot(N, L), 0.0);
         let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
         totalLight += albedo.rgb * light.colorAndPad.rgb * diff * attenuation;
+    }
+
+    // 4. 动态多聚光灯漫反射累加
+    let spotCount = u32(frame.spotLightCountAndPad.x);
+    for(var i = 0u; i < spotCount; i = i + 1u) {
+        let spot = spotLights[i];
+        let lightVec = spot.posAndIntensity.xyz - in.worldPos;
+        let dist = length(lightVec);
+        let L = lightVec / max(dist, 0.0001);
+
+        let spotDir = normalize(spot.dirAndInnerCos.xyz);
+        let theta = dot(-L, spotDir);
+        let coneFactor = smoothstep(spot.colorAndOuterCos.w, spot.dirAndInnerCos.w, theta);
+
+        if coneFactor > 0.0 {
+            let diff = max(dot(N, L), 0.0);
+            let attenuation = spot.posAndIntensity.w / (1.0 + 0.05 * dist + 0.01 * dist * dist);
+            let radiance = spot.colorAndOuterCos.rgb * attenuation * coneFactor;
+            totalLight += albedo.rgb * radiance * diff;
+        }
     }
 
     return vec4<f32>(totalLight, albedo.a);

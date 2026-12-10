@@ -4,7 +4,7 @@ import { UniformBuffer, DynamicStorageBuffer } from "../core/buffer";
 import { Node3D } from "../scene/Node3D";
 import { OrthographicCamera, PerspectiveCamera } from "../scene/Camera";
 import { Mesh } from "../scene/Mesh";
-import { DirectionalLight, PointLight } from "../scene/Light";
+import { DirectionalLight, PointLight, SpotLight } from "../scene/Light";
 import { mat4, vec3 } from "wgpu-matrix";
 import shadowDepShaderCode from "../shaders/shadowDepth.wgsl?raw";
 
@@ -17,15 +17,6 @@ export class ForwardRenderer {
   private readonly gpu: GPUContext;
   private readonly device: GPUDevice;
   private readonly pipelineCache: PipelineCache;
-
-  // 多光源系统：1盏全局平行光 + 任意数量动态点光源数组
-  public readonly directionalLight = new DirectionalLight(
-    [0.5, 1.0, 0.6],
-    [1.0, 0.98, 0.92],
-    0.6,
-  );
-  public readonly pointLights: PointLight[] = [];
-  public ambientIntensity = 0.12;
 
   // @group(0) 绑定 0: 全局帧 UniformBuffer (32 floats = 128 bytes)
   private readonly frameUBO: UniformBuffer;
@@ -41,12 +32,12 @@ export class ForwardRenderer {
   private readonly modelStorage: DynamicStorageBuffer;
   private readonly objectDataPack = new Float32Array(32);
   private readonly tempNormalMat = mat4.create();
-
   private readonly pipelineLayoutCache = new WeakMap<
     GPUBindGroupLayout,
     GPUPipelineLayout
   >();
 
+  // 清屏背景色
   public clearColor: GPUColorDict = { r: 0.08, g: 0.1, b: 0.14, a: 1.0 };
 
   // 阴影系统资源
@@ -62,6 +53,20 @@ export class ForwardRenderer {
   private readonly shadowBindGroup: GPUBindGroup;
   private readonly shadowPipelineLayout: GPUPipelineLayout;
 
+  // 多光源系统  1盏全局平行光 + 任意数量动态点光源数组 + 聚光灯
+  public readonly spotLights: SpotLight[] = [];
+  private readonly spotLightStorage: DynamicStorageBuffer;
+  private readonly spotLightPack = new Float32Array(12); // 12 floats = 48 bytes
+  private lastSpotBufferRef: GPUBuffer | null = null;
+
+  public readonly directionalLight = new DirectionalLight(
+    [0.5, 1.0, 0.6],
+    [1.0, 0.98, 0.92],
+    0.6,
+  );
+  public readonly pointLights: PointLight[] = [];
+  public ambientIntensity = 0.12;
+
   // 极简深度通道着色器（不需要片元着色器！硬件自动写入深度缓冲）
   private static readonly shadowShaderCode = shadowDepShaderCode;
 
@@ -69,6 +74,15 @@ export class ForwardRenderer {
     this.gpu = gpu;
     this.device = gpu.device;
     this.pipelineCache = new PipelineCache(this.device);
+
+    // 初始化多聚光灯动态 StorageBuffer（每个聚光灯 48 字节）
+    this.spotLightStorage = new DynamicStorageBuffer(
+      this.device,
+      48,
+      16,
+      false,
+      "ForwardRenderer SpotLights Storage",
+    );
 
     // 1. 初始化阴影正交相机（覆盖 [-8, 8] 范围）与 2048x2048 深度贴图
     this.shadowCamera = new OrthographicCamera(-8, 8, -8, 8, 0.5, 40);
@@ -133,8 +147,9 @@ export class ForwardRenderer {
     );
 
     // 主通道 @group(0) 新增 binding 2 (shadowMap) 与 binding 3 (shadowSampler)
+    // binding 4 (spotlight)
     this.frameBindGroupLayout = this.device.createBindGroupLayout({
-      label: "ForwardRenderer @group(0) shadow-multi-light layout",
+      label: "ForwardRenderer @group(0) layout",
       entries: [
         {
           binding: 0,
@@ -156,6 +171,11 @@ export class ForwardRenderer {
           visibility: GPUShaderStage.FRAGMENT,
           sampler: { type: "comparison" },
         },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: { type: "read-only-storage" },
+        },
       ],
     });
 
@@ -168,6 +188,7 @@ export class ForwardRenderer {
       "ForwardRenderer Model Matrices",
     );
 
+    // 阴影系统管线布局
     this.shadowPipelineLayout = this.device.createPipelineLayout({
       bindGroupLayouts: [
         this.shadowBindGroupLayout,
@@ -176,11 +197,19 @@ export class ForwardRenderer {
     });
   }
 
+  // 添加点光源
   addPointLight(light: PointLight): this {
     this.pointLights.push(light);
     return this;
   }
 
+  // 添加聚光灯
+  addSpotLight(light: SpotLight): this {
+    this.spotLights.push(light);
+    return this;
+  }
+
+  // 渲染流程
   render(scene: Node3D, camera: PerspectiveCamera): void {
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
@@ -189,8 +218,6 @@ export class ForwardRenderer {
     const tx = this.shadowCameraTarget.at(0) ?? 0;
     const ty = this.shadowCameraTarget.at(1) ?? 0;
     const tz = this.shadowCameraTarget.at(2) ?? 0;
-
-    // 将阴影正交相机摆放在平行光方向上（距离原点 18 米俯瞰场景）
     const lx = tx + (this.directionalLight.direction.at(0) ?? 0.5) * 18;
     const ly = ty + (this.directionalLight.direction.at(1) ?? 1.0) * 18;
     const lz = tz + (this.directionalLight.direction.at(2) ?? 0.6) * 18;
@@ -216,9 +243,57 @@ export class ForwardRenderer {
     this.pointLightStorage.upload();
 
     // 若 StorageBuffer 发生扩容重建了底层 GPUBuffer，自动重建 @group(0) BindGroup
+    // if (
+    //   !this.frameBindGroup ||
+    //   this.lastLightBufferRef !== this.pointLightStorage.rawBuffer
+    // ) {
+    //   this.frameBindGroup = this.device.createBindGroup({
+    //     label: "ForwardRenderer @group(0) bindGroup",
+    //     layout: this.frameBindGroupLayout,
+    //     entries: [
+    //       { binding: 0, resource: { buffer: this.frameUBO.buffer } },
+    //       {
+    //         binding: 1,
+    //         resource: { buffer: this.pointLightStorage.rawBuffer },
+    //       },
+    //       {
+    //         binding: 2,
+    //         resource: this.shadowDepthView,
+    //       }, // 直接传 this.shadowDepthView
+    //       { binding: 3, resource: this.shadowSampler },
+    //     ],
+    //   });
+    //   this.lastLightBufferRef = this.pointLightStorage.rawBuffer;
+    // }
+
+    // 2.5 打包上传所有动态聚光灯（每个占 12 floats = 3 个 vec4）
+    this.spotLightStorage.resetFrame();
+    for (const spot of this.spotLights) {
+      this.spotLightPack[0] = spot.position.at(0) ?? 0;
+      this.spotLightPack[1] = spot.position.at(1) ?? 0;
+      this.spotLightPack[2] = spot.position.at(2) ?? 0;
+      this.spotLightPack[3] = spot.intensity;
+
+      this.spotLightPack[4] = spot.direction.at(0) ?? 0;
+      this.spotLightPack[5] = spot.direction.at(1) ?? -1;
+      this.spotLightPack[6] = spot.direction.at(2) ?? 0;
+      this.spotLightPack[7] = Math.cos(spot.innerAngle); // CPU 预计算内角余弦
+
+      this.spotLightPack[8] = spot.color[0];
+      this.spotLightPack[9] = spot.color[1];
+      this.spotLightPack[10] = spot.color[2];
+      this.spotLightPack[11] = Math.cos(
+        Math.max(spot.outerAngle, spot.innerAngle + 0.001),
+      ); // 保证 outerAngle > innerAngle
+      this.spotLightStorage.push(this.spotLightPack);
+    }
+    this.spotLightStorage.upload();
+
+    // 当点光源或聚光灯任一缓冲发生扩容重建时，刷新 @group(0) BindGroup
     if (
       !this.frameBindGroup ||
-      this.lastLightBufferRef !== this.pointLightStorage.rawBuffer
+      this.lastLightBufferRef !== this.pointLightStorage.rawBuffer ||
+      this.lastSpotBufferRef !== this.spotLightStorage.rawBuffer
     ) {
       this.frameBindGroup = this.device.createBindGroup({
         label: "ForwardRenderer @group(0) bindGroup",
@@ -229,14 +304,13 @@ export class ForwardRenderer {
             binding: 1,
             resource: { buffer: this.pointLightStorage.rawBuffer },
           },
-          {
-            binding: 2,
-            resource: this.shadowDepthView,
-          }, // 直接传 this.shadowDepthView
+          { binding: 2, resource: this.shadowDepthView },
           { binding: 3, resource: this.shadowSampler },
+          { binding: 4, resource: { buffer: this.spotLightStorage.rawBuffer } },
         ],
       });
       this.lastLightBufferRef = this.pointLightStorage.rawBuffer;
+      this.lastSpotBufferRef = this.spotLightStorage.rawBuffer;
     }
 
     // 3. 写入主渲染通道 Frame UBO (48 floats)
@@ -269,6 +343,8 @@ export class ForwardRenderer {
       ],
       40,
     );
+
+    this.frameUBO.set([this.spotLights.length, 0, 0, 0], 44);
     this.frameUBO.upload();
 
     // 4. 收集物体模型矩阵与法线矩阵
@@ -431,7 +507,8 @@ export class ForwardRenderer {
 
   destroy(): void {
     this.frameUBO.destroy();
-    this.pointLightStorage.destroy();
+    this.pointLightStorage?.destroy();
+    this.spotLightStorage?.destroy();
     this.modelStorage.destroy();
   }
 }
