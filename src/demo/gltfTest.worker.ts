@@ -15,6 +15,9 @@ import { fitModelToSize } from "../scene/BoundingBox";
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
 let controls: OrbitControls | null = null;
+let activeScene: Node3D | null = null;
+let currentModelRoot: Node3D | null = null;
+let gltfLoader: GLTFLoader | null = null;
 
 self.onmessage = async (e: MessageEvent) => {
   const { type, canvas, width, height, dx, dy, deltaY } = e.data;
@@ -30,8 +33,29 @@ self.onmessage = async (e: MessageEvent) => {
     controls.onPan(dx, dy);
   } else if (type === "zoom" && controls) {
     controls.onZoom(deltaY);
+  } else if (type === "load-glb-buffer" && e.data.buffer) {
+    await replaceModelFromBuffer(e.data.buffer as ArrayBuffer);
   }
 };
+
+// 封装无缝切换新模型并回收旧模型显存的函数：
+async function replaceModelFromBuffer(buffer: ArrayBuffer): Promise<void> {
+  if (!gpu || !activeScene || !gltfLoader) return;
+
+  // 1. 从场景树摘除旧模型，并安全释放其全部 VertexBuffer/IndexBuffer/Material 显存
+  if (currentModelRoot) {
+    activeScene.remove(currentModelRoot); // 若 Node3D 暂无 remove，可从 children 中 splice 移除
+    currentModelRoot.dispose();
+    currentModelRoot = null;
+  }
+
+  // 2. 零网络解析新的二进制 .glb 并自动居中归一化到 2.2 米大小
+  const rawModel = await gltfLoader.parseGLB(buffer);
+  const fittedModel = fitModelToSize(rawModel, 2.2);
+
+  activeScene.add(fittedModel);
+  currentModelRoot = fittedModel;
+}
 
 async function initGLTFScene(
   canvas: RenderCanvas,

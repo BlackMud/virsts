@@ -80,3 +80,58 @@ canvas.addEventListener(
   },
   { passive: false },
 );
+
+// 将读取到的 ArrayBuffer 零拷贝发送给渲染 Worker
+function sendGLBToWorker(buffer: ArrayBuffer): void {
+  // 第二个参数 [buffer] 表示内存所有权零拷贝直接移交给 Worker，哪怕 200MB 模型也是 0ms 瞬传！
+  worker.postMessage({ type: "load-glb-buffer", buffer }, [buffer]);
+}
+
+// 1. 右上角悬浮按钮：优先调用 Electron 原生对话框，网页端自动降级为文件选择器
+const openBtn = document.createElement("button");
+openBtn.textContent = "📂 打开 .glb 模型";
+Object.assign(openBtn.style, {
+  position: "fixed",
+  top: "16px",
+  right: "16px",
+  zIndex: "100",
+  padding: "8px 16px",
+  borderRadius: "8px",
+  border: "1px solid rgba(255,255,255,0.2)",
+  background: "rgba(20, 26, 36, 0.85)",
+  color: "#fff",
+  cursor: "pointer",
+  backdropFilter: "blur(8px)",
+});
+document.body.appendChild(openBtn);
+
+openBtn.addEventListener("click", async () => {
+  if (window.electronAPI) {
+    const res = await window.electronAPI.openGLBFile();
+    if (res) sendGLBToWorker(res.buffer);
+  } else {
+    // 网页端优雅降级
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".glb";
+    input.onchange = async () => {
+      const file = input.files?.item(0);
+      if (file) sendGLBToWorker(await file.arrayBuffer());
+    };
+    input.click();
+  }
+});
+
+// 2. 全窗口拖拽秒开（直接把桌面或文件夹里的 .glb 拖进窗口即可替换展示！）
+window.addEventListener("dragover", (e) => {
+  e.preventDefault();
+});
+
+window.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  const file = e.dataTransfer?.files.item(0);
+  if (file && file.name.toLowerCase().endsWith(".glb")) {
+    const buffer = await file.arrayBuffer();
+    sendGLBToWorker(buffer);
+  }
+});
