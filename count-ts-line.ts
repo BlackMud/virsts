@@ -25,6 +25,8 @@ function getAllTsFiles(dirPath: string, arrayOfFiles: string[] = []): string[] {
       // 匹配 .ts 文件，排除 .d.ts 声明文件
       if (file.endsWith(".ts") && !file.endsWith(".d.ts")) {
         arrayOfFiles.push(fullPath);
+      } else if (file.endsWith(".wgsl")) {
+        arrayOfFiles.push(fullPath);
       }
     }
   });
@@ -90,7 +92,7 @@ function main(targetDir: string): void {
   });
 
   console.log("\n========================================");
-  console.log(`扫描文件总数: ${tsFiles.length} 个 (.ts)`);
+  console.log(`扫描文件总数: ${tsFiles.length} 个 `);
   console.log(`有效代码总行数: ${totalLines} 行`);
   console.log("========================================");
 }

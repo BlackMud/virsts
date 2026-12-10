@@ -1,305 +1,50 @@
 import { UniformBuffer } from "../core/buffer";
 import { Texture2D } from "../core/Texture";
-import baseCode from "../shaders/material.wgsl?raw";
-import lamberShaderCode from "../shaders/lamberMatSd.wgsl?raw";
-import phongShaderCode from "../shaders/phongMatSd.wgsl?raw";
+import basicShaderCode from "../shaders/basic.wgsl?raw";
+import lamberShaderCode from "../shaders/lamber.wgsl?raw";
+import phongShaderCode from "../shaders/phong.wgsl?raw";
 
-// ============================================================================
-// 材质基类（定义管线状态与 @group(1) 材质资源契约）
-// ============================================================================
-export abstract class Material {
-  public name = ""; // 材质名称（可选，用于调试或查找）
-  public cullMode: GPUCullMode = "back"; // 剔除模式（back、front、none）
-  public depthWriteEnabled = true; // 是否启用深度写入（如果启用，transparent 会自动关闭）
-  public depthCompare: GPUCompareFunction = "less"; // 深度测试函数（less、less-equal、equal、greater 等）
-  public transparent = false; // 是否启用透明混合（如果启用，depthWriteEnabled 会自动关闭）
-
-  // 返回材质对应的 WGSL 着色器源码
-  abstract getShaderCode(): string;
-
-  // 获取或懒加载 @group(1) 的 BindGroupLayout（供 PipelineLayout 拼接使用）
-  abstract getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout;
-
-  // 获取或更新 @group(1) 的实际 BindGroup（RenderPass 绘制前调用）
-  abstract getBindGroup(device: GPUDevice): GPUBindGroup;
-
-  destroy(): void {}
-}
-
-// ============================================================================
-// 基础无光照材质（支持纯色 + 纹理贴图，开箱即用）
-// ============================================================================
-export interface BasicMaterialOptions {
+export interface BaseMaterialOptions {
   color?: [number, number, number, number];
   map?: Texture2D | null;
   cullMode?: GPUCullMode;
   transparent?: boolean;
 }
 
-export class BasicMaterial extends Material {
-  // 材质参数：RGBA 颜色
-  public color: [number, number, number, number];
-  private map: Texture2D | null;
-  private ownedFallbackTex: Texture2D | null = null; // 如果用户没有设置贴图，内部按需创建 1x1 白色纹理
-
-  private uniformBuffer: UniformBuffer | null = null;
-  private bindGroup: GPUBindGroup | null = null;
-  private isDirty = true;
-
-  // 按 Device 缓存共享的 @group(1) 布局，避免重复创建
-  private static layoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
-
-  // 严格遵循引擎统一的 @group(0)/(1)/(2) 绑定规范与 @location(0)/(1)/(2) 顶点规范
-  private static readonly shaderCode = baseCode;
-  constructor(options: BasicMaterialOptions = {}) {
-    super();
-    this.color = options.color
-      ? [options.color[0], options.color[1], options.color[2], options.color[3]]
-      : (new Array(1, 1, 1, 1) as [number, number, number, number]);
-    this.map = options.map ?? null;
-    if (options.cullMode !== undefined) this.cullMode = options.cullMode;
-    if (options.transparent !== undefined) {
-      this.transparent = options.transparent;
-      this.depthWriteEnabled = !options.transparent;
-    }
-  }
-
-  /**
-   * 动态修改材质颜色
-   */
-  setColor(r: number, g: number, b: number, a = 1): this {
-    this.color = [r, g, b, a];
-    this.isDirty = true;
-    return this;
-  }
-
-  /**
-   * 动态替换纹理贴图（如异步贴图加载完成后调用）
-   */
-  setMap(texture: Texture2D | null): this {
-    this.map = texture;
-    this.isDirty = true;
-    return this;
-  }
-
-  /**
-   * 获取片元着色器代码（WGSL），供 PipelineCache 创建管线时使用
-   *
-   * @returns WGSL 代码字符串
-   */
-  getShaderCode(): string {
-    return BasicMaterial.shaderCode;
-  }
-
-  /**
-   * 获取或懒加载 @group(1) 的 BindGroupLayout（供 PipelineLayout 拼接使用）
-   *
-   * @param device - GPUDevice 对象
-   * @returns 返回 GPUBindGroupLayout 对象
-   */
-  getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
-    let layout = BasicMaterial.layoutCache.get(device);
-    if (!layout) {
-      layout = device.createBindGroupLayout({
-        label: "BasicMaterial @group(1) layout",
-        entries: [
-          {
-            binding: 0,
-            visibility: GPUShaderStage.FRAGMENT,
-            buffer: { type: "uniform" },
-          },
-          {
-            binding: 1,
-            visibility: GPUShaderStage.FRAGMENT,
-            sampler: {},
-          },
-          {
-            binding: 2,
-            visibility: GPUShaderStage.FRAGMENT,
-            texture: {},
-          },
-        ],
-      });
-      BasicMaterial.layoutCache.set(device, layout);
-    }
-    return layout;
-  }
-
-  /**
-   * 获取或更新 @group(1) 的实际 BindGroup（RenderPass 绘制前调用）
-   *
-   * @param device - GPUDevice 对象
-   * @returns 返回 GPUBindGroup 对象
-   */
-  getBindGroup(device: GPUDevice): GPUBindGroup {
-    if (!this.uniformBuffer) {
-      this.uniformBuffer = new UniformBuffer(device, 4, "BasicMaterial UBO");
-    }
-
-    if (this.isDirty || !this.bindGroup) {
-      // 更新颜色数据到 GPU
-      this.uniformBuffer.set(this.color, 0);
-      this.uniformBuffer.upload();
-
-      // 如果没有设置贴图，按需创建 1x1 白色默认贴图
-      let activeTex = this.map;
-      if (!activeTex) {
-        if (!this.ownedFallbackTex) {
-          this.ownedFallbackTex = Texture2D.createSolidColor(device);
-        }
-        activeTex = this.ownedFallbackTex;
-      }
-
-      this.bindGroup = device.createBindGroup({
-        label: "BasicMaterial bindGroup",
-        layout: this.getBindGroupLayout(device),
-        entries: [
-          { binding: 0, resource: { buffer: this.uniformBuffer.buffer } },
-          { binding: 1, resource: activeTex.sampler },
-          { binding: 2, resource: activeTex.view },
-        ],
-      });
-
-      this.isDirty = false;
-    }
-
-    return this.bindGroup;
-  }
-
-  override destroy(): void {
-    this.uniformBuffer?.destroy();
-    this.ownedFallbackTex?.destroy();
-    this.uniformBuffer = null;
-    this.ownedFallbackTex = null;
-    this.bindGroup = null;
-  }
-}
+// 兼容旧类型别名
+export type BasicMaterialOptions = BaseMaterialOptions;
 
 // ============================================================================
-// 点光源朗伯漫反射光照材质（根据点光源位置实时计算受光面明暗与距离衰减）
+// 材质抽象基类：统一封装颜色、基础贴图、UBO/BindGroup 缓存与资源销毁
 // ============================================================================
-export class LambertMaterial extends Material {
+export abstract class Material {
+  public name = "";
+  public cullMode: GPUCullMode = "back";
+  public depthWriteEnabled = true;
+  public depthCompare: GPUCompareFunction = "less";
+  public transparent = false;
+
   public color: [number, number, number, number];
-  private map: Texture2D | null;
+  protected map: Texture2D | null;
   private ownedFallbackTex: Texture2D | null = null;
 
-  private uniformBuffer: UniformBuffer | null = null;
+  protected uniformBuffer: UniformBuffer | null = null;
   private bindGroup: GPUBindGroup | null = null;
-  private isDirty = true;
+  protected isDirty = true;
 
-  private static layoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
+  // 所有标准材质共用完全一致的 @group(1) 布局：binding 0 (UBO), binding 1 (Sampler), binding 2 (Texture)
+  private static sharedLayoutCache = new WeakMap<
+    GPUDevice,
+    GPUBindGroupLayout
+  >();
 
-  private static readonly shaderCode = lamberShaderCode;
-  // private static readonly shaderCode = /* wgsl */ `
-  //   // 相机矩阵，摄像机的位置和光源数，光的方向向量和强度
-  //   struct FrameUniforms {
-  //     viewProj: mat4x4<f32>,
-  //     cameraPosAndLightCount: vec4<f32>,
-  //     dirLightDirAndIntensity: vec4<f32>,
-  //     dirLightColorAndAmbient: vec4<f32>,
-  //   };
-
-  //   struct ObjectMatrices {
-  //     model: mat4x4<f32>,
-  //     normalMatrix: mat4x4<f32>,
-  //   };
-
-  //   struct PointLight {
-  //     posAndIntensity: vec4<f32>,
-  //     colorAndPad: vec4<f32>,
-  //   };
-
-  //   struct MaterialUniforms {
-  //     baseColor: vec4<f32>,
-  //   };
-
-  //   @group(0) @binding(0) var<uniform> frame: FrameUniforms;
-  //   @group(0) @binding(1) var<storage, read> pointLights: array<PointLight>;
-
-  //   @group(1) @binding(0) var<uniform> mat: MaterialUniforms;
-  //   @group(1) @binding(1) var baseSampler: sampler;
-  //   @group(1) @binding(2) var baseMap: texture_2d<f32>;
-
-  //   @group(2) @binding(0) var<storage, read> models: array<ObjectMatrices>;
-
-  //   struct VertexInput {
-  //     @location(0) position: vec3<f32>,
-  //     @location(1) normal: vec3<f32>,
-  //     @location(2) uv: vec2<f32>,
-  //   };
-
-  //   struct VertexOutput {
-  //     @builtin(position) clipPos: vec4<f32>,
-  //     @location(0) worldPos: vec3<f32>,
-  //     @location(1) worldNormal: vec3<f32>,
-  //     @location(2) uv: vec2<f32>,
-  //   };
-
-  //   @vertex
-  //   fn vs_main(
-  //     in: VertexInput,
-  //     @builtin(instance_index) instanceIdx: u32
-  //   ) -> VertexOutput {
-  //     var out: VertexOutput;
-  //     let obj = models[instanceIdx];
-  //     let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
-  //     out.clipPos = frame.viewProj * worldPosition;
-  //     out.worldPos = worldPosition.xyz;
-
-  //     // 提取 normalMatrix 左上角 3x3 变换法线，彻底消除非均匀缩放导致的法线倾斜！
-  //     let nMat3 = mat3x3<f32>(
-  //       obj.normalMatrix[0].xyz,
-  //       obj.normalMatrix[1].xyz,
-  //       obj.normalMatrix[2].xyz
-  //     );
-  //     out.worldNormal = nMat3 * in.normal;
-  //     out.uv = in.uv;
-  //     return out;
-  //   }
-
-  //   @fragment
-  //   fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-
-  //     // 1:获取贴图颜色
-  //     let texColor = textureSample(baseMap, baseSampler, in.uv);
-
-  //     // 2：计算基础底色
-  //     let albedo = texColor * mat.baseColor;
-  //     let N = normalize(in.worldNormal);  //获取法向量
-
-  //     // 3. 获取环境光亮度并与基础底色albedo相乘得到环境光
-  //     let ambient = frame.dirLightColorAndAmbient.w;
-  //     var totalLight = albedo.rgb * ambient;
-
-  //     // 4. 平行光漫反射
-  //     let dirL = normalize(frame.dirLightDirAndIntensity.xyz); //对光线向量归一化
-  //     let dirDiff = max(dot(N, dirL), 0.0); // 受光比例
-  //     totalLight += albedo.rgb * frame.dirLightColorAndAmbient.rgb * frame.dirLightDirAndIntensity.w * dirDiff;
-
-  //     // 5. 循环累加所有点光源漫反射
-  //     let lightCount = u32(frame.cameraPosAndLightCount.w);
-  //     for (var i = 0u; i < lightCount; i = i + 1u) {
-  //       let light = pointLights[i];
-  //       let lightVec = light.posAndIntensity.xyz - in.worldPos;
-  //       let dist = length(lightVec);
-  //       let L = lightVec / max(dist, 0.0001);
-  //       let diff = max(dot(N, L), 0.0);
-  //       let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
-  //       totalLight += albedo.rgb * light.colorAndPad.rgb * diff * attenuation;
-  //     }
-
-  //     return vec4<f32>(totalLight, albedo.a);
-  //   }
-  // `;
-
-  constructor(options: BasicMaterialOptions = {}) {
-    super();
-    this.name = "LambertPipeline";
-    this.color = options.color
-      ? ([...options.color] as [number, number, number, number])
-      : (new Array(1, 1, 1, 1) as [number, number, number, number]);
+  constructor(options: BaseMaterialOptions = {}) {
+    this.color = options.color ? [...options.color] : [1, 1, 1, 1];
     this.map = options.map ?? null;
-    if (options.cullMode !== undefined) this.cullMode = options.cullMode;
+
+    if (options.cullMode !== undefined) {
+      this.cullMode = options.cullMode;
+    }
     if (options.transparent !== undefined) {
       this.transparent = options.transparent;
       this.depthWriteEnabled = !options.transparent;
@@ -318,15 +63,28 @@ export class LambertMaterial extends Material {
     return this;
   }
 
-  getShaderCode(): string {
-    return LambertMaterial.shaderCode;
+  /**
+   * 子类只需实现：返回自己的 WGSL 着色器源码
+   */
+  abstract getShaderCode(): string;
+
+  /**
+   * 子类可选重写：返回该材质 UniformBuffer 需要的 float 数量（默认 4 个 float = 16 字节，仅存 baseColor）
+   */
+  protected getUniformFloatCount(): number {
+    return 4;
   }
 
+  /**
+   * 子类可选重写：在上传 UBO 前写入子类特有的额外参数（默认已由基类写入 [0..3] 的 baseColor）
+   */
+  protected writeExtraUniforms(_ubo: UniformBuffer): void {}
+
   getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
-    let layout = LambertMaterial.layoutCache.get(device);
+    let layout = Material.sharedLayoutCache.get(device);
     if (!layout) {
       layout = device.createBindGroupLayout({
-        label: "LambertMaterial @group(1) layout",
+        label: "StandardMaterial @group(1) layout",
         entries: [
           {
             binding: 0,
@@ -337,18 +95,23 @@ export class LambertMaterial extends Material {
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
         ],
       });
-      LambertMaterial.layoutCache.set(device, layout);
+      Material.sharedLayoutCache.set(device, layout);
     }
     return layout;
   }
 
   getBindGroup(device: GPUDevice): GPUBindGroup {
     if (!this.uniformBuffer) {
-      this.uniformBuffer = new UniformBuffer(device, 4, "LambertMaterial UBO");
+      this.uniformBuffer = new UniformBuffer(
+        device,
+        this.getUniformFloatCount(),
+        `${this.name || "Material"} UBO`,
+      );
     }
 
     if (this.isDirty || !this.bindGroup) {
       this.uniformBuffer.set(this.color, 0);
+      this.writeExtraUniforms(this.uniformBuffer);
       this.uniformBuffer.upload();
 
       let activeTex = this.map;
@@ -360,7 +123,7 @@ export class LambertMaterial extends Material {
       }
 
       this.bindGroup = device.createBindGroup({
-        label: "LambertMaterial bindGroup",
+        label: `${this.name || "Material"} bindGroup`,
         layout: this.getBindGroupLayout(device),
         entries: [
           { binding: 0, resource: { buffer: this.uniformBuffer.buffer } },
@@ -375,7 +138,7 @@ export class LambertMaterial extends Material {
     return this.bindGroup;
   }
 
-  override destroy(): void {
+  destroy(): void {
     this.uniformBuffer?.destroy();
     this.ownedFallbackTex?.destroy();
     this.uniformBuffer = null;
@@ -385,131 +148,68 @@ export class LambertMaterial extends Material {
 }
 
 // ============================================================================
-// Blinn-Phong 镜面高光材质（漫反射 + 半程向量镜面高光亮斑）
+// 1. 基础无光照材质（极简子类，仅保留独有 Shader）
 // ============================================================================
-export interface PhongMaterialOptions extends BasicMaterialOptions {
-  shininess?: number; // 高光锐利度指数（越大光斑越小越亮，如 16, 32, 64, 128）
-  specularStrength?: number; // 高光整体反射强度（0.0 ~ 2.0，默认 0.8）
+export class BasicMaterial extends Material {
+  private static readonly shaderCode = basicShaderCode;
+
+  constructor(options: BaseMaterialOptions = {}) {
+    super(options);
+    this.name = "BasicPipeline";
+  }
+
+  getShaderCode(): string {
+    return BasicMaterial.shaderCode;
+  }
 }
 
+// ============================================================================
+// 2. 朗伯漫反射材质（支持平行光阴影 + 多点光源，无高光）
+// ============================================================================
+export class LambertMaterial extends Material {
+  private static readonly shaderCode = lamberShaderCode;
+  constructor(options: BaseMaterialOptions = {}) {
+    super(options);
+    this.name = "LambertPipeline";
+  }
+  getShaderCode(): string {
+    return LambertMaterial.shaderCode;
+  }
+}
+// ============================================================================
+// 3. Blinn-Phong 镜面高光材质（仅扩展 shininess 与 specularStrength 两个特有属性）
+// ============================================================================
+export interface PhongMaterialOptions extends BaseMaterialOptions {
+  shininess?: number;
+  specularStrength?: number;
+}
 export class PhongMaterial extends Material {
-  public color: [number, number, number, number];
   public shininess: number;
   public specularStrength: number;
-
-  private map: Texture2D | null;
-  private ownedFallbackTex: Texture2D | null = null;
-
-  private uniformBuffer: UniformBuffer | null = null;
-  private bindGroup: GPUBindGroup | null = null;
-  private isDirty = true;
-
-  private static layoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
   private static readonly shaderCode = phongShaderCode;
-
   constructor(options: PhongMaterialOptions = {}) {
-    super();
+    super(options);
     this.name = "PhongPipeline";
-    this.color = options.color
-      ? ([...options.color] as [number, number, number, number])
-      : (new Array(1, 1, 1, 1) as [number, number, number, number]);
     this.shininess = options.shininess ?? 32;
     this.specularStrength = options.specularStrength ?? 0.8;
-    this.map = options.map ?? null;
-    if (options.cullMode !== undefined) this.cullMode = options.cullMode;
-    if (options.transparent !== undefined) {
-      this.transparent = options.transparent;
-      this.depthWriteEnabled = !options.transparent;
-    }
   }
-
-  setColor(r: number, g: number, b: number, a = 1): this {
-    this.color = new Array(r, g, b, a) as [number, number, number, number];
-    this.isDirty = true;
-    return this;
-  }
-
   setShininess(value: number): this {
     this.shininess = value;
     this.isDirty = true;
     return this;
   }
-
   setSpecularStrength(value: number): this {
     this.specularStrength = value;
     this.isDirty = true;
     return this;
   }
-
-  setMap(texture: Texture2D | null): this {
-    this.map = texture;
-    this.isDirty = true;
-    return this;
-  }
-
   getShaderCode(): string {
     return PhongMaterial.shaderCode;
   }
-
-  getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
-    let layout = PhongMaterial.layoutCache.get(device);
-    if (!layout) {
-      layout = device.createBindGroupLayout({
-        label: "PhongMaterial @group(1) layout",
-        entries: [
-          {
-            binding: 0,
-            visibility: GPUShaderStage.FRAGMENT,
-            buffer: { type: "uniform" },
-          },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-        ],
-      });
-      PhongMaterial.layoutCache.set(device, layout);
-    }
-    return layout;
+  protected override getUniformFloatCount(): number {
+    return 8; // 4 floats baseColor + 4 floats specularParams
   }
-
-  getBindGroup(device: GPUDevice): GPUBindGroup {
-    if (!this.uniformBuffer) {
-      this.uniformBuffer = new UniformBuffer(device, 8, "PhongMaterial UBO");
-    }
-
-    if (this.isDirty || !this.bindGroup) {
-      this.uniformBuffer.set(this.color, 0);
-      this.uniformBuffer.set([this.shininess, this.specularStrength, 0, 0], 4);
-      this.uniformBuffer.upload();
-
-      let activeTex = this.map;
-      if (!activeTex) {
-        if (!this.ownedFallbackTex) {
-          this.ownedFallbackTex = Texture2D.createSolidColor(device);
-        }
-        activeTex = this.ownedFallbackTex;
-      }
-
-      this.bindGroup = device.createBindGroup({
-        label: "PhongMaterial bindGroup",
-        layout: this.getBindGroupLayout(device),
-        entries: [
-          { binding: 0, resource: { buffer: this.uniformBuffer.buffer } },
-          { binding: 1, resource: activeTex.sampler },
-          { binding: 2, resource: activeTex.view },
-        ],
-      });
-
-      this.isDirty = false;
-    }
-
-    return this.bindGroup;
-  }
-
-  override destroy(): void {
-    this.uniformBuffer?.destroy();
-    this.ownedFallbackTex?.destroy();
-    this.uniformBuffer = null;
-    this.ownedFallbackTex = null;
-    this.bindGroup = null;
+  protected override writeExtraUniforms(ubo: UniformBuffer): void {
+    ubo.set([this.shininess, this.specularStrength, 0, 0], 4);
   }
 }

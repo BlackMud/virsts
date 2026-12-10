@@ -10,8 +10,8 @@ const worker = new Worker(
   // new URL(
   //   "./demo/cameraOrbitTest/onlyOrbitControls.worker.ts",
   // new URL("./demo/geometyTest/onlyGeometry.work.ts", import.meta.url),
-  new URL("./demo/sceneTest.worker.ts", import.meta.url),
-  // new URL("./demo/gltfTest.worker.ts", import.meta.url),
+  // new URL("./demo/sceneTest.worker.ts", import.meta.url),
+  new URL("./demo/gltfTest.worker.ts", import.meta.url),
   {
     type: "module",
   },

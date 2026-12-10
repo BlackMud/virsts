@@ -11,13 +11,13 @@ struct PointLight {
     colorAndPad: vec4<f32>,
 }
 
-struct MaterialUniforms {
-    baseColor: vec4<f32>,
-}
-
 struct ObjectMatrices {
     model: mat4x4<f32>,
     normalMatrix: mat4x4<f32>,
+}
+
+struct MaterialUniforms {
+    baseColor: vec4<f32>,
 }
 
 @group(0) @binding(0)
