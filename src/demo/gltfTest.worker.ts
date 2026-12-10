@@ -105,10 +105,10 @@ async function initGLTFScene(
   scene.add(modelRoot);
 
   // 预先算好 30° 方向的单位向量与最大移动距离
-  const angleRad = (30 * Math.PI) / 180; // 30度转弧度
-  const dirX = Math.cos(angleRad); // X 轴分量 (≈ 0.866)
-  const dirZ = Math.sin(angleRad); // Z 轴分量 (= 0.5，若想往屏幕里面走可改为 -Math.sin(angleRad))
-  const maxDistance = 20.0; // 最大移动距离 5 米
+  // const angleRad = (30 * Math.PI) / 180; // 30度转弧度
+  // const dirX = Math.cos(angleRad); // X 轴分量 (≈ 0.866)
+  // const dirZ = Math.sin(angleRad); // Z 轴分量 (= 0.5，若想往屏幕里面走可改为 -Math.sin(angleRad))
+  // const maxDistance = 20.0; // 最大移动距离 5 米
 
   // 5. 渲染主循环
   function animate(timeMs: number): void {
@@ -116,20 +116,15 @@ async function initGLTFScene(
     const t = timeMs * 0.001;
 
     // 模型缓慢左右展示旋转
-    // modelRoot.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
+    modelRoot.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
 
     // 1. 计算当前时刻在 0 ~ 5 米之间的往返距离（两头带自然加减速）
-    const progress = (1 - Math.cos(t * 1.2)) * 0.5; // 0 -> 1 -> 0 循环
-    const currentDist = progress * maxDistance;
-    let hX = dirX * currentDist;
-    let hZ = dirZ * currentDist;
-
-    // console.log(`x:${hX} y:${hZ}`);
-
-    // 2. 更新头盔在 XZ 平面上的位置（Y 轴保持 0 不变）
-    modelRoot.setPosition(hX, 0, -hZ);
-    // 更新阴影相机的观察点位置
-    renderer.shadowCameraTarget.set([hX, 0, -hZ]);
+    // const progress = (1 - Math.cos(t * 1.2)) * 0.5; // 0 -> 1 -> 0 循环
+    // const currentDist = progress * maxDistance;
+    // let hX = dirX * currentDist;
+    // let hZ = dirZ * currentDist;
+    // modelRoot.setPosition(hX, 0, -hZ); // 更新头盔在 XZ 平面上的位置（Y 轴保持 0 不变）
+    // renderer.shadowCameraTarget.set([hX, 0, -hZ]); // 更新阴影相机的观察点位置
 
     // 两盏彩色点光源一高一低围绕模型交错公转
     const wx = Math.cos(t * 1.1) * 2.4;

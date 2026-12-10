@@ -86,16 +86,32 @@ interface GLTFJson {
   }>;
 
   // 材质
+  // materials?: Array<{
+  //   name?: string;
+  //   doubleSided?: boolean;
+  //   alphaMode?: "OPAQUE" | "MASK" | "BLEND";
+  //   extensions?: Record<string, unknown>;
+  //   pbrMetallicRoughness?: {
+  //     baseColorFactor?: [number, number, number, number];
+  //     baseColorTexture?: { index: number };
+  //     metallicFactor?: number;
+  //     roughnessFactor?: number;
+  //   };
+  // }>;
   materials?: Array<{
     name?: string;
     doubleSided?: boolean;
     alphaMode?: "OPAQUE" | "MASK" | "BLEND";
     extensions?: Record<string, unknown>;
+    emissiveFactor?: [number, number, number];
+    emissiveTexture?: { index: number };
+    normalTexture?: { index: number; scale?: number };
     pbrMetallicRoughness?: {
       baseColorFactor?: [number, number, number, number];
       baseColorTexture?: { index: number };
       metallicFactor?: number;
       roughnessFactor?: number;
+      metallicRoughnessTexture?: { index: number };
     };
   }>;
 

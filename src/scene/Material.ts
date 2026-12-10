@@ -213,3 +213,151 @@ export class PhongMaterial extends Material {
     ubo.set([this.shininess, this.specularStrength, 0, 0], 4);
   }
 }
+
+// ============================================================================
+// 3. PBR材质
+// ============================================================================
+
+import pbrShaderCode from "../shaders/pbr.wgsl?raw";
+
+export interface PBRMaterialOptions extends BaseMaterialOptions {
+  metallic?: number;
+  roughness?: number;
+  normalScale?: number;
+  emissiveColor?: [number, number, number];
+  metallicRoughnessMap?: Texture2D | null;
+  normalMap?: Texture2D | null;
+  emissiveMap?: Texture2D | null;
+}
+
+export class PBRMaterial extends Material {
+  public metallic: number;
+  public roughness: number;
+  public normalScale: number;
+  public emissiveColor: [number, number, number];
+
+  private metallicRoughnessMap: Texture2D | null;
+  private normalMap: Texture2D | null;
+  private emissiveMap: Texture2D | null;
+
+  private fallbackWhiteTex: Texture2D | null = null;
+  private fallbackFlatNormalTex: Texture2D | null = null;
+  private pbrBindGroup: GPUBindGroup | null = null;
+
+  private static pbrLayoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
+
+  constructor(options: PBRMaterialOptions = {}) {
+    super(options);
+    this.name = "PBRPipeline";
+    this.metallic = options.metallic ?? 1.0;
+    this.roughness = options.roughness ?? 1.0;
+    this.normalScale = options.normalScale ?? 1.0;
+    this.emissiveColor = options.emissiveColor
+      ? ([...options.emissiveColor] as [number, number, number])
+      : (new Array(0, 0, 0) as [number, number, number]);
+
+    this.metallicRoughnessMap = options.metallicRoughnessMap ?? null;
+    this.normalMap = options.normalMap ?? null;
+    this.emissiveMap = options.emissiveMap ?? null;
+  }
+
+  getShaderCode(): string {
+    return pbrShaderCode;
+  }
+
+  protected override getUniformFloatCount(): number {
+    return 12; // baseColor(4) + pbrFactors(4) + emissiveFactor(4)
+  }
+
+  protected override writeExtraUniforms(ubo: UniformBuffer): void {
+    ubo.set([this.metallic, this.roughness, this.normalScale, 1.0], 4);
+    ubo.set(
+      [this.emissiveColor[0], this.emissiveColor[1], this.emissiveColor[2], 0],
+      8,
+    );
+  }
+
+  override getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
+    let layout = PBRMaterial.pbrLayoutCache.get(device);
+    if (!layout) {
+      layout = device.createBindGroupLayout({
+        label: "PBRMaterial @group(1) layout",
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            buffer: { type: "uniform" },
+          },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // baseMap
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // metallicRoughnessMap
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // normalMap
+          { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // emissiveMap
+        ],
+      });
+      PBRMaterial.pbrLayoutCache.set(device, layout);
+    }
+    return layout;
+  }
+
+  override getBindGroup(device: GPUDevice): GPUBindGroup {
+    if (!this.uniformBuffer) {
+      this.uniformBuffer = new UniformBuffer(
+        device,
+        this.getUniformFloatCount(),
+        "PBRMaterial UBO",
+      );
+    }
+
+    if (this.isDirty || !this.pbrBindGroup) {
+      this.uniformBuffer.set(this.color, 0);
+      this.writeExtraUniforms(this.uniformBuffer);
+      this.uniformBuffer.upload();
+
+      if (!this.fallbackWhiteTex) {
+        this.fallbackWhiteTex = Texture2D.createSolidColor(
+          device,
+          [255, 255, 255, 255],
+        );
+      }
+      if (!this.fallbackFlatNormalTex) {
+        // 切线空间平坦法线 (0, 0, 1) -> RGBA (128, 128, 255, 255)
+        this.fallbackFlatNormalTex = Texture2D.createSolidColor(
+          device,
+          [128, 128, 255, 255],
+        );
+      }
+
+      const activeBase = this.map ?? this.fallbackWhiteTex;
+      const activeMR = this.metallicRoughnessMap ?? this.fallbackWhiteTex;
+      const activeNormal = this.normalMap ?? this.fallbackFlatNormalTex;
+      const activeEmissive = this.emissiveMap ?? this.fallbackWhiteTex;
+
+      this.pbrBindGroup = device.createBindGroup({
+        label: "PBRMaterial bindGroup",
+        layout: this.getBindGroupLayout(device),
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuffer.buffer } },
+          { binding: 1, resource: activeBase.sampler },
+          { binding: 2, resource: activeBase.view },
+          { binding: 3, resource: activeMR.view },
+          { binding: 4, resource: activeNormal.view },
+          { binding: 5, resource: activeEmissive.view },
+        ],
+      });
+
+      this.isDirty = false;
+    }
+
+    return this.pbrBindGroup;
+  }
+
+  override destroy(): void {
+    super.destroy();
+    this.fallbackWhiteTex?.destroy();
+    this.fallbackFlatNormalTex?.destroy();
+    this.fallbackWhiteTex = null;
+    this.fallbackFlatNormalTex = null;
+    this.pbrBindGroup = null;
+  }
+}

@@ -1,0 +1,249 @@
+struct FrameUniforms {
+    viewProj: mat4x4<f32>,
+    lightViewProj: mat4x4<f32>,
+    cameraPosAndLightCount: vec4<f32>,
+    dirLightDirAndIntensity: vec4<f32>,
+    dirLightColorAndAmbient: vec4<f32>,
+}
+
+struct PointLight {
+    posAndIntensity: vec4<f32>,
+    colorAndPad: vec4<f32>,
+}
+
+struct ObjectMatrices {
+    model: mat4x4<f32>,
+    normalMatrix: mat4x4<f32>,
+}
+
+struct PBRUniforms {
+    baseColor: vec4<f32>,
+    pbrFactors: vec4<
+        f32,
+    >, // x = metallicFactor, y = roughnessFactor, z = normalScale, w = occlusionStrength
+    emissiveFactor: vec4<f32>, // xyz = emissiveFactor
+}
+
+@group(0) @binding(0)
+var<uniform> frame: FrameUniforms;
+@group(0) @binding(1)
+var<storage, read> pointLights: array<PointLight>;
+@group(0) @binding(2)
+var shadowMap: texture_depth_2d;
+@group(0) @binding(3)
+var shadowSampler: sampler_comparison;
+
+@group(1) @binding(0)
+var<uniform> mat: PBRUniforms;
+@group(1) @binding(1)
+var baseSampler: sampler;
+@group(1) @binding(2)
+var baseMap: texture_2d<f32>;
+@group(1) @binding(3)
+var metallicRoughnessMap: texture_2d<f32>;
+@group(1) @binding(4)
+var normalMap: texture_2d<f32>;
+@group(1) @binding(5)
+var emissiveMap: texture_2d<f32>;
+
+@group(2) @binding(0)
+var<storage, read> objects: array<ObjectMatrices>;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+
+struct VertexOutput {
+    @builtin(position) clipPos: vec4<f32>,
+    @location(0) worldPos: vec3<f32>,
+    @location(1) worldNormal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+
+const PI: f32 = 3.14159265359;
+
+@vertex
+fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> VertexOutput {
+    var out: VertexOutput;
+    let obj = objects[instanceIdx];
+    let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
+    out.clipPos = frame.viewProj * worldPosition;
+    out.worldPos = worldPosition.xyz;
+
+    let nMat3 = mat3x3<f32>(
+            obj.normalMatrix[0].xyz,
+            obj.normalMatrix[1].xyz,
+            obj.normalMatrix[2].xyz,
+        );
+    out.worldNormal = nMat3 * in.normal;
+    out.uv = in.uv;
+    return out;
+}
+
+// 免切线顶点属性的 Cotangent Frame TBN 法线扰动（支持所有模型）
+fn perturbNormal(N: vec3<f32>, worldPos: vec3<f32>, uv: vec2<f32>, normalScale: f32) -> vec3<f32> {
+    let mapN = textureSample(normalMap, baseSampler, uv).xyz * 2.0 - 1.0;
+    let scaledN = normalize(vec3<f32>(mapN.xy * normalScale, mapN.z));
+
+    let dp1 = dpdx(worldPos);
+    let dp2 = dpdy(worldPos);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+
+    let dp2perp = cross(dp2, N);
+    let dp1perp = cross(N, dp1);
+    let T = dp2perp * duv1.x + dp1perp * duv2.x;
+    let B = dp2perp * duv1.y + dp1perp * duv2.y;
+
+    let maxLen = max(dot(T, T), dot(B, B));
+    if maxLen <= 1e-8 {
+        return N;
+    }
+    let invMax = inverseSqrt(maxLen);
+    let TBN = mat3x3<f32>(
+            T * invMax,
+            B * invMax,
+            N,
+        );
+    return normalize(TBN * scaledN);
+}
+
+fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
+    let lightClip = frame.lightViewProj * vec4<f32>(worldPos, 1.0);
+    let ndc = lightClip.xyz / lightClip.w;
+    let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+
+    let bias = max(0.004 * (1.0 - dot(N, L)), 0.0008);
+    let currentDepth = ndc.z - bias;
+    let texelSize = 1.0 / 2048.0;
+
+    var visibility = 0.0;
+    for(var y = -1; y <= 1; y = y + 1) {
+        for(var x = -1; x <= 1; x = x + 1) {
+            let offset = vec2<f32>(f32(x), f32(y)) * texelSize;
+            visibility += textureSampleCompare(
+                    shadowMap,
+                    shadowSampler,
+                    shadowUV + offset,
+                    currentDepth,
+                );
+        }
+    }
+    let shadow = visibility / 9.0;
+    let outOfBounds = shadowUV.x < 0.0 || shadowUV.x > 1.0 || shadowUV.y < 0.0 || shadowUV.y > 1.0
+        || ndc.z > 1.0;
+    return select(shadow, 1.0, outOfBounds);
+}
+
+// Cook-Torrance PBR 核心三项：GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔
+fn distributionGGX(N: vec3<f32>, H: vec3<f32>, roughness: f32) -> f32 {
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let NdotH = max(dot(N, H), 0.0);
+    let NdotH2 = NdotH * NdotH;
+    let denom = (NdotH2 * (a2 - 1.0) + 1.0);
+    return a2 / max(PI * denom * denom, 0.00001);
+}
+
+fn geometrySchlickGGX(NdotV: f32, roughness: f32) -> f32 {
+    let r = roughness + 1.0;
+    let k = (r * r) / 8.0;
+    return NdotV / (NdotV * (1.0 - k) + k);
+}
+
+fn geometrySmith(N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, roughness: f32) -> f32 {
+    let NdotV = max(dot(N, V), 0.0);
+    let NdotL = max(dot(N, L), 0.0);
+    return geometrySchlickGGX(NdotV, roughness) * geometrySchlickGGX(NdotL, roughness);
+}
+
+fn fresnelSchlick(cosTheta: f32, F0: vec3<f32>) -> vec3<f32> {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+fn evaluatePBR(
+    N: vec3<f32>,
+    V: vec3<f32>,
+    L: vec3<f32>,
+    radiance: vec3<f32>,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    F0: vec3<f32>,
+) -> vec3<f32> {
+    let NdotL = max(dot(N, L), 0.0);
+    if NdotL <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+
+    let H = normalize(V + L);
+    let NDF = distributionGGX(N, H, roughness);
+    let G = geometrySmith(N, V, L, roughness);
+    let F = fresnelSchlick(max(dot(H, V), 0.0), F0);
+
+    let numerator = NDF * G * F;
+    let denominator = 4.0 * max(dot(N, V), 0.0) * NdotL + 0.0001;
+    let specular = numerator / denominator;
+
+    // 能量守恒：镜面反射比例 F 越高，漫反射比例 kD 越低；纯金属无漫反射
+    let kS = F;
+    let kD = (vec3<f32>(1.0) - kS) * (1.0 - metallic);
+
+    return (kD * albedo / PI + specular) * radiance * NdotL;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let baseSample = textureSample(baseMap, baseSampler, in.uv) * mat.baseColor;
+    let albedo = baseSample.rgb;
+
+    // glTF 规范：G 通道为粗糙度，B 通道为金属度
+    let mrSample = textureSample(metallicRoughnessMap, baseSampler, in.uv);
+    let roughness = clamp(mrSample.g * mat.pbrFactors.y, 0.04, 1.0);
+    let metallic = clamp(mrSample.b * mat.pbrFactors.x, 0.0, 1.0);
+
+    // 应用法线凹凸贴图
+    let geomN = normalize(in.worldNormal);
+    let N = perturbNormal(geomN, in.worldPos, in.uv, mat.pbrFactors.z);
+    let V = normalize(frame.cameraPosAndLightCount.xyz - in.worldPos);
+
+    // 基础反射率 F0（非金属默认 0.04，金属直接使用自身反照率颜色）
+    let F0 = mix(vec3<f32>(0.04), albedo, metallic);
+
+    // 1. 环境光与环境高光模拟（模拟天光半球反射，避免金属在暗处死黑）
+    let ambientIntensity = frame.dirLightColorAndAmbient.w;
+    let F_ambient = fresnelSchlick(max(dot(N, V), 0.0), F0);
+    let ambientDiffuse = (1.0 - metallic) * albedo * ambientIntensity;
+    let ambientSpecular = F_ambient * (1.0 - roughness * 0.7) * ambientIntensity * 1.5;
+    var Lo = ambientDiffuse + ambientSpecular;
+
+    // 2. 平行光贡献（带 3x3 PCF 实时阴影）
+    let dirL = normalize(frame.dirLightDirAndIntensity.xyz);
+    let shadowFactor = calcShadow(in.worldPos, geomN, dirL);
+    let dirRadiance = frame.dirLightColorAndAmbient.rgb * frame.dirLightDirAndIntensity.w;
+    Lo += evaluatePBR(N, V, dirL, dirRadiance, albedo, metallic, roughness, F0) * shadowFactor;
+
+    // 3. 动态多点光源循环贡献
+    let lightCount = u32(frame.cameraPosAndLightCount.w);
+    for(var i = 0u; i < lightCount; i = i + 1u) {
+        let light = pointLights[i];
+        let lightVec = light.posAndIntensity.xyz - in.worldPos;
+        let dist = length(lightVec);
+        let L = lightVec / max(dist, 0.0001);
+        let attenuation = light.posAndIntensity.w / (1.0 + 0.08 * dist + 0.02 * dist * dist);
+        let radiance = light.colorAndPad.rgb * attenuation;
+        Lo += evaluatePBR(N, V, L, radiance, albedo, metallic, roughness, F0);
+    }
+
+    // 4. 自发光贴图累加
+    let emissive = textureSample(emissiveMap, baseSampler, in.uv).rgb * mat.emissiveFactor.xyz;
+    var finalColor = Lo + emissive;
+
+    // ACES Filmic 色调映射（防止 PBR 高光过曝死白）
+    finalColor = (finalColor * (2.51 * finalColor + 0.03))
+        / (finalColor * (2.43 * finalColor + 0.59) + 0.14);
+
+    return vec4<f32>(finalColor, baseSample.a);
+}
