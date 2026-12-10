@@ -3,6 +3,7 @@ import { Texture2D } from "../core/Texture";
 import basicShaderCode from "../shaders/basic.wgsl?raw";
 import lamberShaderCode from "../shaders/lamber.wgsl?raw";
 import phongShaderCode from "../shaders/phong.wgsl?raw";
+import pbrShaderCode from "../shaders/pbr.wgsl?raw";
 
 export interface BaseMaterialOptions {
   color?: [number, number, number, number];
@@ -180,8 +181,8 @@ export class LambertMaterial extends Material {
 // 3. Blinn-Phong 镜面高光材质（仅扩展 shininess 与 specularStrength 两个特有属性）
 // ============================================================================
 export interface PhongMaterialOptions extends BaseMaterialOptions {
-  shininess?: number; //光泽度
-  specularStrength?: number; //镜面反射的高光强度
+  shininess?: number;
+  specularStrength?: number;
 }
 export class PhongMaterial extends Material {
   public shininess: number;
@@ -218,15 +219,62 @@ export class PhongMaterial extends Material {
 // 3. PBR材质
 // ============================================================================
 
-import pbrShaderCode from "../shaders/pbr.wgsl?raw";
-
 export interface PBRMaterialOptions extends BaseMaterialOptions {
+  /**
+   * 金属度  
+   * 取值: 0.0 ~ 1.0  
+   * 控制表面有多像“纯金属”。  
+   * - 0.0：非金属（塑料、木头、布料、陶瓷），漫反射为主，高光呈白色。  
+   * - 1.0：纯金属（黄金、钢铁、铜），没有漫反射，高光反射会带上金属自身颜色（如黄金反射金色高光）。
+   */
   metallic?: number;
+
+  /**
+   * 粗糙度  
+   * 取值范围:0.0 ~ 1.0  
+   * 控制微表面的光滑程度（决定高光亮斑的大小与锐利度）。  
+   * - 0.0：极度光滑（镜面/抛光金属），高光点极小、极锐利刺眼。  
+   * - 1.0：极度粗糙（磨砂玻璃、水泥、粉笔），光线向四面八方散
+   */
   roughness?: number;
+
+  /**
+   * 法线凹凸强度  
+   * 取值范围：通常0.0 ~ 2.0  
+   * 控制法线贴图产生的表面凹凸深浅倍数。  
+   * - 1.0：标准原图凹凸深度。  
+   * - 0.0：完全抹平凹凸细节（退化为光滑平面）；数值越大，划痕和铆钉的立体阴影越深。
+   */
   normalScale?: number;
+
+  /**
+   * 自发光颜色  
+   * 取值：[R, G, B]（可大于 1.0）  
+   * 物体无需任何外部灯光自己发出的光亮颜色（如屏幕、指示灯、岩浆）。  
+   * 默认 [0, 0, 0] 表示不发光。
+   */
   emissiveColor?: [number, number, number];
+
+  /**
+   * 金属度-粗糙度组合贴图
+   * 为了节省显存，glTF 标准把两个参数打包进同一张图片的不同颜色通道里：  
+   * - 绿色通道 (G)：存储每个像素的局部粗糙度（比如划痕处粗糙度高、漆面处粗糙度低）。  
+   * - 蓝色通道 (B)：存储每个像素的局部金属度（比如盔甲壳体 B=1 是纯金属，面罩橡胶圈 B=0 是非金属）。  
+   */
   metallicRoughnessMap?: Texture2D | null;
+
+  /**
+   * 切线空间法线贴图  
+   * 一张看起来偏紫蓝色的图片，用 RGB 三个颜色通道编码了微表面细小凹凸的朝向偏移（X, Y, Z）。  
+   * 作用：在不增加任何三角形面数的前提下，骗过光照计算，让平坦的三角形表面呈现出细腻的划痕、凹坑、织物纹理和铆钉立体感。  
+   */
   normalMap?: Texture2D | null;
+
+  /**
+   * 自发光贴图  
+   * 一张局部带颜色的贴图（不发光的部位是纯黑色 [0, 0, 0]）。  
+   * - 比如战损头盔的眼部和两侧能量条在贴图上是亮橙色，渲染时只有这些灯条区域会自己亮起来，即使关掉场景里所有灯光也能在黑暗中清晰发光。
+   */
   emissiveMap?: Texture2D | null;
 }
 
@@ -253,8 +301,8 @@ export class PBRMaterial extends Material {
     this.roughness = options.roughness ?? 1.0;
     this.normalScale = options.normalScale ?? 1.0;
     this.emissiveColor = options.emissiveColor
-      ? ([...options.emissiveColor] as [number, number, number])
-      : (new Array(0, 0, 0) as [number, number, number]);
+      ? [...options.emissiveColor]
+      : [0, 0, 0];
 
     this.metallicRoughnessMap = options.metallicRoughnessMap ?? null;
     this.normalMap = options.normalMap ?? null;

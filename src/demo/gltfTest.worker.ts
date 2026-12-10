@@ -42,19 +42,25 @@ self.onmessage = async (e: MessageEvent) => {
 async function replaceModelFromBuffer(buffer: ArrayBuffer): Promise<void> {
   if (!gpu || !activeScene || !gltfLoader) return;
 
-  // 1. 从场景树摘除旧模型，并安全释放其全部 VertexBuffer/IndexBuffer/Material 显存
-  if (currentModelRoot) {
-    activeScene.remove(currentModelRoot); // 若 Node3D 暂无 remove，可从 children 中 splice 移除
-    currentModelRoot.dispose();
-    currentModelRoot = null;
+  try {
+    // 1. 先在后台解析新模型并计算包围盒（此时旧模型仍在正常流畅渲染，画面不卡顿）
+    const rawModel = await gltfLoader.parseGLB(buffer);
+    const fittedModel = fitModelToSize(rawModel, 2.2);
+
+    // 2. 等待当前已提交给显卡的渲染指令全部执行完毕，避免破坏正在渲染的显存
+    await gpu.device.queue.onSubmittedWorkDone();
+
+    // 3. 瞬间替换场景节点，并安全销毁旧模型显存
+    if (currentModelRoot) {
+      activeScene.remove(currentModelRoot);
+      currentModelRoot.dispose();
+    }
+
+    activeScene.add(fittedModel);
+    currentModelRoot = fittedModel;
+  } catch (err) {
+    console.error("加载或解析本地 .glb 模型失败:", err);
   }
-
-  // 2. 零网络解析新的二进制 .glb 并自动居中归一化到 2.2 米大小
-  const rawModel = await gltfLoader.parseGLB(buffer);
-  const fittedModel = fitModelToSize(rawModel, 2.2);
-
-  activeScene.add(fittedModel);
-  currentModelRoot = fittedModel;
 }
 
 async function initGLTFScene(
@@ -78,7 +84,7 @@ async function initGLTFScene(
   renderer.addPointLight(warmLight);
   renderer.addPointLight(coolLight);
 
-  const scene = new Node3D();
+  activeScene = new Node3D();
 
   // 2. 创建平面几何体（默认竖直立在 XY 平面，法线朝 +Z）
   const groundGeo = Geometry.createPlane(gpu.device, 80, 80);
@@ -95,7 +101,7 @@ async function initGLTFScene(
     cullMode: "none",
   });
   const ground = new Mesh(groundGeo, groundMat).setPosition(0, -2.2, 0);
-  scene.add(ground);
+  activeScene.add(ground);
 
   // 2. 初始化相机与轨道控制器（近距离观察高精度模型）
   camera = new PerspectiveCamera(65, gpu.aspect, 0.1, 100);
@@ -117,15 +123,15 @@ async function initGLTFScene(
       color: [0.35, 0.75, 1.0, 1.0],
     }),
   );
-  scene.add(warmOrb);
-  scene.add(coolOrb);
+  activeScene.add(warmOrb);
+  activeScene.add(coolOrb);
 
   // 4. 使用 GLTFLoader 异步加载外部 .glb 高精度模型
-  const loader = new GLTFLoader(gpu.device);
-  const rawRoot = await loader.load(helmetUrl);
-  const modelRoot = fitModelToSize(rawRoot, 2.2);
-  modelRoot.setScale(1.0, 1.0, 1.0).setPosition(0.0, 1.0, 0.0);
-  scene.add(modelRoot);
+  gltfLoader = new GLTFLoader(gpu.device);
+  const rawRoot = await gltfLoader.load(helmetUrl);
+  currentModelRoot = fitModelToSize(rawRoot, 2.2);
+  currentModelRoot.setScale(1.0, 1.0, 1.0).setPosition(0.0, 1.0, 0.0);
+  activeScene.add(currentModelRoot);
 
   // 在高空架设一盏暖白色舞台聚光灯（内角 14°，外角 24°）
   const stageSpot = new SpotLight(
@@ -150,7 +156,7 @@ async function initGLTFScene(
     const t = timeMs * 0.001;
 
     // 模型缓慢左右展示旋转
-    modelRoot.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
+    currentModelRoot!.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
 
     // 1. 计算当前时刻在 0 ~ 5 米之间的往返距离（两头带自然加减速）
     // const progress = (1 - Math.cos(t * 1.2)) * 0.5; // 0 -> 1 -> 0 循环
@@ -176,7 +182,7 @@ async function initGLTFScene(
     coolOrb.setPosition(cx, cy, cz);
 
     controls.update();
-    renderer.render(scene, camera);
+    renderer.render(activeScene!, camera);
     requestAnimationFrame(animate);
   }
 

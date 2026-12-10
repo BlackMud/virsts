@@ -89,7 +89,7 @@ function sendGLBToWorker(buffer: ArrayBuffer): void {
 
 // 1. 右上角悬浮按钮：优先调用 Electron 原生对话框，网页端自动降级为文件选择器
 const openBtn = document.createElement("button");
-openBtn.textContent = "📂 打开 .glb 模型";
+openBtn.textContent = "📂 切换glb 模型";
 Object.assign(openBtn.style, {
   position: "fixed",
   top: "16px",
