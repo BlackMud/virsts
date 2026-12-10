@@ -126,11 +126,12 @@ export class ForwardRenderer {
     });
 
     // 2. 扩充主渲染通道的 @group(0) Frame UBO 为 48 floats (192 bytes):
-    // [0..15]:  viewProj (mat4x4)
-    // [16..31]: lightViewProj (mat4x4) <-- 新增：用于把像素转换到太阳空间查阴影！
-    // [32..35]: cameraPos.xyz + pointLightCount
-    // [36..39]: dirLightDirection.xyz + dirLightIntensity
-    // [40..43]: dirLightColor.rgb + ambientIntensity
+    // [0..15]:  viewProj (mat4x4)  透视投影相机矩阵
+    // [16..31]: lightViewProj (mat4x4) 正交相机投影矩阵:用于把像素转换到太阳空间查阴影！
+    // [32..35]: cameraPos.xyz + pointLightCount 相机位置和点光源数量
+    // [36..39]: dirLightDirection.xyz + dirLightIntensity 平行光的向量和光的强度
+    // [40..43]: dirLightColor.rgb + ambientIntensity  平行光颜色和环境光的亮度
+    // [44..47]: spotLightCountAndPad 聚光灯数量
     this.frameUBO = new UniformBuffer(
       this.device,
       48,
@@ -241,30 +242,6 @@ export class ForwardRenderer {
       this.pointLightStorage.push(this.pointLightPack);
     }
     this.pointLightStorage.upload();
-
-    // 若 StorageBuffer 发生扩容重建了底层 GPUBuffer，自动重建 @group(0) BindGroup
-    // if (
-    //   !this.frameBindGroup ||
-    //   this.lastLightBufferRef !== this.pointLightStorage.rawBuffer
-    // ) {
-    //   this.frameBindGroup = this.device.createBindGroup({
-    //     label: "ForwardRenderer @group(0) bindGroup",
-    //     layout: this.frameBindGroupLayout,
-    //     entries: [
-    //       { binding: 0, resource: { buffer: this.frameUBO.buffer } },
-    //       {
-    //         binding: 1,
-    //         resource: { buffer: this.pointLightStorage.rawBuffer },
-    //       },
-    //       {
-    //         binding: 2,
-    //         resource: this.shadowDepthView,
-    //       }, // 直接传 this.shadowDepthView
-    //       { binding: 3, resource: this.shadowSampler },
-    //     ],
-    //   });
-    //   this.lastLightBufferRef = this.pointLightStorage.rawBuffer;
-    // }
 
     // 2.5 打包上传所有动态聚光灯（每个占 12 floats = 3 个 vec4）
     this.spotLightStorage.resetFrame();
