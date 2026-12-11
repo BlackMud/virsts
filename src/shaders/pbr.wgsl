@@ -45,6 +45,11 @@ var shadowSampler: sampler_comparison;
 @group(0) @binding(4)
 var<storage, read> spotLights: array<SpotLight>;
 
+@group(0) @binding(5)
+var envMap: texture_cube<f32>;
+@group(0) @binding(6)
+var envSampler: sampler;
+
 @group(1) @binding(0)
 var<uniform> mat: PBRUniforms;
 @group(1) @binding(1)
@@ -225,11 +230,34 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let F0 = mix(vec3<f32>(0.04), albedo, metallic);
 
     // 1. 环境光与环境高光模拟（模拟天光半球反射，避免金属在暗处死黑）
-    let ambientIntensity = frame.dirLightColorAndAmbient.w;
-    let F_ambient = fresnelSchlick(max(dot(N, V), 0.0), F0);
-    let ambientDiffuse = (1.0 - metallic) * albedo * ambientIntensity;
-    let ambientSpecular = F_ambient * (1.0 - roughness * 0.7) * ambientIntensity * 1.5;
-    var Lo = ambientDiffuse + ambientSpecular;
+    // let ambientIntensity = frame.dirLightColorAndAmbient.w;
+    // let F_ambient = fresnelSchlick(max(dot(N, V), 0.0), F0);
+    // let ambientDiffuse = (1.0 - metallic) * albedo * ambientIntensity;
+    // let ambientSpecular = F_ambient * (1.0 - roughness * 0.7) * ambientIntensity * 1.5;
+    // var Lo = ambientDiffuse + ambientSpecular;
+
+    // 1. 基于立方体天空盒的 IBL 环境光照（漫反射采最高模糊层，镜面反射按 roughness 采样对应 Mipmap！）
+    let NdotV = max(dot(N, V), 0.0);
+    let F_ibl = F0
+        + (max(vec3<f32>(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
+    let kS_ibl = F_ibl;
+    let kD_ibl = (1.0 - kS_ibl) * (1.0 - metallic);
+
+    let maxMip = f32(textureNumLevels(envMap) - 1u);
+    // 漫反射环境光：沿法线 N 采样最模糊的最高级 Mipmap
+    let irradiance = textureSampleLevel(envMap, envSampler, N, maxMip).rgb;
+    let diffuseIBL = kD_ibl * irradiance * albedo;
+
+    // 镜面环境反射：沿反射向量 R = reflect(-V, N) 采样，越粗糙采样越模糊的 Mipmap
+    let R = reflect(-V, N);
+    let prefilteredColor = textureSampleLevel(envMap, envSampler, R, roughness * maxMip).rgb;
+    // 近似环境 BRDF 增益因子（随掠射角增强边缘菲涅尔反光）
+    let envBRDF = clamp(1.0 - roughness * 0.65, 0.15, 1.0);
+    let specularIBL = prefilteredColor * (F_ibl * envBRDF);
+
+    // 乘以环境光总调节系数（默认建议设为 0.8 ~ 1.0 以展现完整天空反射）
+    let envStrength = max(frame.dirLightColorAndAmbient.w * 4.0, 0.35);
+    var Lo = (diffuseIBL + specularIBL) * envStrength;
 
     // 2. 平行光贡献（带 3x3 PCF 实时阴影）
     let dirL = normalize(frame.dirLightDirAndIntensity.xyz);

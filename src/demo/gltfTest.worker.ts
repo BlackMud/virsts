@@ -5,12 +5,13 @@ import { PerspectiveCamera } from "../scene/Camera";
 import { Geometry } from "../scene/Geometry";
 import { BasicMaterial, LambertMaterial } from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
-import { PointLight, SpotLight } from "../scene/Light";
-import { ForwardRenderer } from "../renderer/ForwardRenderer";
+import { PointLight } from "../scene/Light";
+import { ForwardRenderer } from "../renderer/forwardRenderers";
 import { OrbitControls } from "../controls/OrbitControls";
 import { GLTFLoader } from "../loader/GLTFLoader";
 import helmetUrl from "../../public/models/DamagedHelmet.glb?url";
 import { fitModelToSize } from "../scene/BoundingBox";
+import { Skybox } from "../scene/Skybox";
 
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
@@ -73,6 +74,7 @@ async function initGLTFScene(
 
   const renderer = new ForwardRenderer(gpu);
   renderer.clearColor = { r: 0.06, g: 0.07, b: 0.1, a: 1.0 };
+  renderer.skybox = Skybox.createProceduralSky(gpu.device, 256);
 
   // 1. 配置三点布光：一盏柔和的斜上方平行光 + 两盏彩色环绕点光源
   renderer.directionalLight.setDirection(0.8, 1.0, 0.5);
@@ -88,14 +90,6 @@ async function initGLTFScene(
 
   // 2. 创建平面几何体（默认竖直立在 XY 平面，法线朝 +Z）
   const groundGeo = Geometry.createPlane(gpu.device, 80, 80);
-  // 3. 使用 PhongMaterial（内含 calcShadow 阴影采样，可将高光调弱呈现哑光地面质感）
-  // const groundMat = new PhongMaterial({
-  //   color: [0.65, 0.68, 0.72, 1.0],
-  //   shininess: 8,
-  //   specularStrength: 0.1,
-  //   cullMode: "none",
-  // });
-
   const groundMat = new LambertMaterial({
     color: [0.65, 0.68, 0.72, 1.0],
     cullMode: "none",
@@ -134,15 +128,15 @@ async function initGLTFScene(
   activeScene.add(currentModelRoot);
 
   // 在高空架设一盏暖白色舞台聚光灯（内角 14°，外角 24°）
-  const stageSpot = new SpotLight(
-    [0, 4.0, 3.5],
-    [1, -1, 0],
-    [1.0, 0.95, 0.85],
-    2.0,
-    (14 * Math.PI) / 180,
-    (24 * Math.PI) / 180,
-  );
-  renderer.addSpotLight(stageSpot);
+  // const stageSpot = new SpotLight(
+  //   [0, 4.0, 3.5],
+  //   [1, -1, 0],
+  //   [1.0, 0.95, 0.85],
+  //   2.0,
+  //   (14 * Math.PI) / 180,
+  //   (24 * Math.PI) / 180,
+  // );
+  // renderer.addSpotLight(stageSpot);
 
   // 预先算好 30° 方向的单位向量与最大移动距离
   // const angleRad = (30 * Math.PI) / 180; // 30度转弧度
