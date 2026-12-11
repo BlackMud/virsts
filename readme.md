@@ -7,25 +7,31 @@
 ## 🏗️ 整体架构概览
 
 ```text
-┌───────────────────────────────────────────────────────────┐
-│ 第 3 层：渲染调度与交互层 (src/renderer/ & src/controls/)  │
-│  - ForwardRenderer：双通道阴影、自动实例化合批、三频资源绑定│
-│  - OrbitControls：球坐标轨道控制、阻尼惯性、缩放与屏幕平移 │
-├───────────────────────────────────────────────────────────┤
-│ 第 2 层：场景图、材质与资产层 (src/scene/, src/shaders/)   │
-│  - Node3D：局部变换 (T * R * S)、世界矩阵级联与递归资源释放 │
-│  - Camera：透视相机 (Perspective) 与正交相机 (Orthographic)│
-│  - Geometry & BoundingBox：SoA 顶点管理与 AABB 自动归一化 │
-│  - Material & Shaders：独立 .wgsl 着色器与 PBR/Phong/Lambert│
-│  - Light：平行光 (Directional)、点光源 (Point) 与聚光灯 (Spot)│
-│  - GLTFLoader：二进制 .glb 解析、PBR 贴图提取与自定义钩子  │
-├───────────────────────────────────────────────────────────┤
-│ 第 1 层：底层硬件抽象层 RHI (src/core/)                    │
-│  - GPUContext：设备初始化、Canvas 自适应与深度缓冲管理     │
-│  - buffer/：统一接口的静态缓冲与 2 倍自动扩容延迟回收缓冲  │
-│  - Texture：纹理视图切片、采样器缓存与 GPU 全屏 Mipmap     │
-│  - PipelineCache：着色器模块与纯深度/颜色渲染管线缓存池    │
-└───────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────┐
+│ 桌面与交互接入层 (electron/ & src/controls/)                                │
+│  - Electron 桌面端：独显强制唤醒、原生文件对话框 IPC 与全窗口拖拽 .glb 秒开   │
+│  - OrbitControls：零 DOM 球坐标轨道控制、阻尼惯性、缩放与屏幕空间平移       │
+├────────────────────────────────────────────────────────────────────────────┤
+│ 第 3 层：模块化前向渲染调度层 (src/renderer/)                               │
+│  - ForwardRenderer：三阶段 Pass 编排、全局多光源与 IBL 环境贴图同步         │
+│  - ShadowMapManager：平行光正交相机追踪、2048×2048 深度贴图与 ShadowPass    │
+│  - SceneBatcher：按 (Material, Geometry) 自动硬件实例化合批与实例矩阵上传   │
+├────────────────────────────────────────────────────────────────────────────┤
+│ 第 2 层：场景图、PBR 材质与资产层 (src/scene/, src/shaders/, src/loader/)   │
+│  - Node3D & Mesh：层级世界矩阵级联与多态去重显存释放 dispose()              │
+│  - Camera：透视相机 (Perspective) 与正交相机 (Orthographic)                 │
+│  - Geometry & BoundingBox：SoA 顶点管理与 Box3 自动居中尺度归一化           │
+│  - Material & Shaders：独立 .wgsl 着色器、PBR + IBL 环境反射/Phong/Lambert  │
+│  - Skybox：全屏逆投影立方体天空盒与多级 Mipmap 程序化大气生成               │
+│  - Light：平行光 (Directional)、动态点光源 (Point) 与聚光灯 (Spot)           │
+│  - GLTFLoader：二进制 .glb 解析、完整 PBR 贴图提取与双缓冲热替换            │
+├────────────────────────────────────────────────────────────────────────────┤
+│ 第 1 层：底层硬件抽象层 RHI (src/core/)                                     │
+│  - GPUContext：设备初始化、Canvas 自适应与深度缓冲管理                      │
+│  - buffer/：统一接口的静态缓冲与 2 倍自动扩容、队列围栏延迟回收动态缓冲     │
+│  - Texture：纹理视图切片、全局采样器缓存池与 GPU 全屏 Mipmap 生成器         │
+│  - PipelineCache：着色器模块与纯深度/颜色渲染管线哈希缓存池                 │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
 # GPU 资源与显存架构指南
