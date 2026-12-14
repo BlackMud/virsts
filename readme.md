@@ -15,12 +15,12 @@
 │ 第 3 层：模块化前向渲染调度层 (src/renderer/)                               │
 │  - ForwardRenderer：三阶段 Pass 编排、全局多光源与 IBL 环境贴图同步         │
 │  - ShadowMapManager：平行光正交相机追踪、2048×2048 深度贴图与 ShadowPass    │
-│  - SceneBatcher：按 (Material, Geometry) 自动硬件实例化合批与实例矩阵上传   │
+│  - SceneBatcher：视锥体剔除、自动实例化合批与法线逆转置矩阵版本缓存         │
 ├────────────────────────────────────────────────────────────────────────────┤
 │ 第 2 层：场景图、PBR 材质与资产层 (src/scene/, src/shaders/, src/loader/)   │
-│  - Node3D & Mesh：层级世界矩阵级联与多态去重显存释放 dispose()              │
-│  - Camera：透视相机 (Perspective) 与正交相机 (Orthographic)                 │
-│  - Geometry & BoundingBox：SoA 顶点管理与 Box3 自动居中尺度归一化           │
+│  - Node3D & Mesh：双层脏矩阵缓存 (local/worldDirty) 与去重资源释放 dispose()│
+│  - Camera & Frustum：透视/正交相机与 WebGPU [0, 1] 六平面视锥体剔除器       │
+│  - Geometry & BoundingBox：SoA 顶点管理、AABB 缓存与一键自动居中归一化       │
 │  - Material & Shaders：独立 .wgsl 着色器、PBR + IBL 环境反射/Phong/Lambert  │
 │  - Skybox：全屏逆投影立方体天空盒与多级 Mipmap 程序化大气生成               │
 │  - Light：平行光 (Directional)、动态点光源 (Point) 与聚光灯 (Spot)           │
@@ -159,51 +159,46 @@
   - 实现基于全屏大三角形降采样的 `MipmapGenerator`，支持在 Web Worker 中自动生成多级渐远纹理金字塔，并提供 1×1 兜底纯色纹理生成。
 - **渲染管线缓存池 (`PipelineCache.ts`)**：按着色器源码与管线状态哈希复用 `GPUShaderModule` 与 `GPURenderPipeline`，同时支持标准颜色管线与纯深度渲染管线（Depth-Only Pipeline）。
 
-### 2. 第二层：场景图、PBR+IBL 材质、天空盒与多光源 (`src/scene/`, `src/shaders/` & `src/loader/`)
-- **3D 空间节点与资源生命周期 (`Node3D.ts`)**：支持位移、旋转（`Y -> X -> Z` 欧拉角）、缩放及多层级父子嵌套，深度优先遍历自动计算 `worldMatrix`；内置多态虚方法钩子 `dispose()`，支持跨层级共享几何体与材质的去重显存清理（零循环引用）。
-- **双模式投影相机 (`Camera.ts`)**：
-  - **`PerspectiveCamera`**：支持 `lookAt` 目标追踪与纯逆矩阵自由漫游模式。
-  - **`OrthographicCamera`**：正交平行投影相机，原生适配 WebGPU `` 深度范围，为平行光阴影提供数学支撑。
+### 2. 第二层：场景图、PBR+IBL 材质、天空盒与空间裁剪 (`src/scene/`, `src/shaders/` & `src/loader/`)
+- **3D 空间节点与双层脏矩阵缓存 (`Node3D.ts`)**：
+  - 支持位移、旋转（`Y -> X -> Z` 欧拉角）、缩放及多层级父子嵌套。
+  - 引入 **`localDirty` 与 `worldDirty` 双层脏标记及剪枝传播**，静止物体每帧零矩阵乘法；内置 `worldMatrixVersion` 版本递增器供下游缓存识别变换状态。
+  - 内置多态虚方法钩子 `dispose()`，支持跨层级共享几何体与材质的去重显存清理（零循环引用）。
+- **双模式投影相机与视锥体 (`Camera.ts` & `Frustum.ts`)**：
+  - **`PerspectiveCamera` & `OrthographicCamera`**：支持 `lookAt` 目标追踪与纯逆矩阵自由漫游，适配 WebGPU `[0, 1]` 深度范围。
+  - **`Frustum`**：实现 Gribb-Hartmann 六平面提取算法（精准适配 WebGPU 近平面 `Z >= 0`），提供基于 AABB 投影半径的 zero-GC 视锥体相交检测 (`intersectsBox`)。
 - **多槽位几何体与包围盒 (`Geometry.ts` & `BoundingBox.ts`)**：
-  - 采用 SoA（分缓冲存储）模式，自动映射标准着色器端口（`position`、`normal`、`uv`），内置 `createBox`、`createPlane`、`createSphere` 工厂方法。
+  - 采用 SoA（分缓冲存储）模式，自动映射标准着色器端口（`position`、`normal`、`uv`），惰性计算并缓存局部空间 AABB 包围盒 (`boundingBox`)。
   - 实现轴对齐包围盒 `Box3`，支持计算多层级模型的精确几何中心与三轴跨度，并提供 `fitModelToSize` 一键居中并归一化缩放外部模型。
 - **面向对象材质体系与独立 WGSL 着色器 (`Material.ts` & `src/shaders/*.wgsl`)**：
   - 采用模板方法模式抽象出 `Material` 基类，统一封装颜色、贴图、UBO/BindGroup 缓存与资源销毁；着色器全部抽离为独立原生 `.wgsl` 文件并通过 Vite `?raw` 静态导入（零 `#include` 预处理，VS Code 原生零红线提示）。
-  - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（基于 Cook-Torrance 微表面模型的物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、**基于天空盒 Mipmap 的 IBL 真实环境漫反射与镜面反射**以及 ACES Filmic 色调映射）。
+  - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（Cook-Torrance 微表面物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、**基于天空盒 Mipmap 的 IBL 真实环境漫反射与镜面反射**以及 ACES Filmic 色调映射）。
   - 全面接入**法线逆转置矩阵 (`NormalMatrix`)** 与统一控制流 **3×3 PCF 软阴影采样 (`calcShadow`)**。
 - **360° 立方体天空盒 (`Skybox.ts` & `src/shaders/skybox.wgsl`)**：
-  - 采用零 `VertexBuffer` 全屏大三角形 + 剥离平移的逆视图投影矩阵，输出深度 `1.0` 配合 `less-equal` 深度测试实现 Early-Z 零算力浪费渲染。
-  - 支持 `Skybox.fromUrls` 异步加载 6 面全景图，以及 `Skybox.createProceduralSky` 生成带多级模糊 Mipmap 金字塔的程序化晴空大气 CubeMap（直接驱动 PBR 金属表面环境反射）。
-- **多类型光源系统 (`Light.ts`)**：
-  - **`DirectionalLight`**：全局平行光，支持实时投影追踪。
-  - **`PointLight`**：带二次多项式距离衰减的动态点光源。
-  - **`SpotLight`**：支持照射方向、`lookAt` 目标瞄准、内外圆锥张角与 `smoothstep` 边缘柔化过渡的聚光灯。
-- **二进制模型加载器 (`GLTFLoader.ts`)**：零外部依赖解析 `.glb` 文件的 JSON 描述块与 BIN 二进制流，自动还原 `Node3D` 节点树、多图元几何体及完整 PBR 贴图集，支持自动材质分发、`GLTFMaterialFactory` 自定义钩子与 `parseGLB(arrayBuffer)`。
+  - 采用零 `VertexBuffer` 全屏大三角形 + 剥离平移的逆视图投影矩阵，输出深度 `1.0` 配合 `less-equal` 深度测试实现 Early-Z 零算力浪费渲染；支持 6 图加载与带多级模糊 Mipmap 的程序化大气生成。
+- **多类型光源与模型加载 (`Light.ts` & `GLTFLoader.ts`)**：
+  - 支持 `DirectionalLight`（平行光）、`PointLight`（点光源）与 `SpotLight`（内外张角聚光灯）。
+  - 零依赖解析 `.glb` 二进制文件，还原节点树、几何体及完整 PBR 贴图集。
 
 ### 3. 第三层：模块化前向渲染调度、交互与桌面端 (`src/renderer/`, `src/controls/`, `electron/`)
 - **三模块解耦渲染管线 (`src/renderer/`)**：
-  - **`SceneBatcher.ts`**：每帧按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing），将共享相同模型的实例矩阵紧致写入 `DynamicStorageBuffer`，合并 Draw Call。
+  - **`SceneBatcher.ts`**：集成 **Arvo 18 次乘法快速世界包围盒变换**与主相机 **视锥体剔除（自动统计 `culledCount`）**；按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing）；基于 `worldMatrixVersion` 缓存逆转置法线矩阵，静止物体彻底跳过 `mat4.invert` 求逆运算。
   - **`ShadowMapManager.ts`**：独立管理平行光阴影正交相机追踪（`target`）、`2048×2048` `depth32float` 深度纹理、硬件比较采样器与正面剔除（`cullMode: "front"`）`ShadowPass` 录制。
   - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass -> 不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批`。
-- **轨道相机控制器 (`OrbitControls.ts`)**：零 DOM 依赖的球坐标数学控制器，完整支持**鼠标左键 360° 旋转、右键屏幕空间平移（Pan）、滚轮缩放（Zoom）及丝滑阻尼缓动惯性**。
-- **Electron 跨平台桌面端集成 (`electron/main.ts` & `preload.ts`)**：
-  - 配置 `force_high_performance_gpu` 强制优先调用独立显卡，适配 Vite `base: "./"` 与 ES Module Worker 打包。
-  - 打通 `ipcMain` 原生文件选择框与全窗口拖拽导入，通过 `Transferable` 零拷贝传输 `ArrayBuffer` 进渲染 Worker，结合 `onSubmittedWorkDone()` 队列围栏实现**本地任意 `.glb` 模型毫秒级无闪烁热切换与旧显存安全回收**。
-
----
+- **轨道相机控制器与 Electron 桌面查看器 (`OrbitControls.ts`, `electron/`)**：
+  - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；Electron 主进程强制唤醒独显，支持原生文件对话框与拖拽 `.glb` 零拷贝 `Transferable` 热替换与安全显存回收。
 
 ---
 
 ## 🚀 下阶段开发计划 (Roadmap)
 
-### 阶段一：大规模场景性能优化
-- [ ] **视锥体剔除 (`Frustum Culling`)**：在 `SceneBatcher` 中提取主相机视图投影矩阵的六平面，结合 `Box3` 世界包围盒自动剔除屏幕外物体，进一步提升大场景帧率。
-- [ ] **脏矩阵缓存 (`Node3D.isDirty`)**：为场景树节点增加变换脏标记，静止物体跳过每帧重复矩阵乘法与 `normalMatrix` 求逆计算。
+### 阶段一：动态骨骼与关键帧动画
+- [ ] **骨骼蒙皮动画 (`Skeletal Skinning`)**：解析 `.glb` 中的 `skins`（关节节点列表与逆绑定矩阵 `inverseBindMatrices`）与 `animations` 关键帧通道数据，通过 `DynamicStorageBuffer` 上传骨骼矩阵数组，在顶点着色器中实现 4 骨骼权重加权蒙皮，驱动角色模型跑跳动作。
 
-### 阶段二：光影进阶与动态动画
+### 阶段二：光影进阶与后处理管线
 - [ ] **聚光灯实时阴影 (`SpotLight Shadow Mapping`)**：在 `ShadowMapManager` 中扩展透视投影深度通道，支持主聚光灯投射动态透视阴影。
-- [ ] **骨骼蒙皮动画 (`Skeletal Skinning`)**：解析 `.glb` 中的 `skins`（逆绑定矩阵）与 `animations` 关键帧数据，通过 `DynamicStorageBuffer` 上传骨骼矩阵数组，驱动角色模型跑跳动作。
+- [ ] **HDR 泛光后处理 (`Bloom Post-Processing`)**：引入离屏 HDR 颜色缓冲（`rgba16float`），对头盔自发光灯条与高光部分提取高斯模糊泛光，构建后处理渲染通道链。
 
-### 阶段三：后处理与 GPU 计算着色器
-- [ ] **HDR 泛光后处理 (`Bloom Post-Processing`)**：引入离屏 HDR 颜色缓冲（`rgba16float`），对头盔自发光灯条与高光部分提取高斯模糊泛光。
-- [ ] **GPU 计算着色器 (`Compute Shader`) 粒子系统**：利用可读写 `DynamicStorageBuffer` 编写计算管线，实现零 CPU 干预的万级粒子特效。
+### 阶段三：GPU 通用计算与特效
+- [ ] **GPU 计算着色器 (`Compute Shader`) 粒子系统**：利用可读写 `DynamicStorageBuffer` 编写 `@compute` 计算管线，实现零 CPU 干预的万级物理粒子特效。
+
