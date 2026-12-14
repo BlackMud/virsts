@@ -4,13 +4,20 @@ export type RenderCanvas = HTMLCanvasElement | OffscreenCanvas;
 export class GPUContext {
   public readonly device: GPUDevice;
   public readonly canvas: RenderCanvas;
-  public readonly context: GPUCanvasContext;
-  public readonly format: GPUTextureFormat;
-  public readonly depthFormat: GPUTextureFormat = "depth24plus";
+  public readonly context: GPUCanvasContext; // canvas的上下文，需要激活才能创建颜色纹理空间
+  public readonly format: GPUTextureFormat; //颜色纹理格式
 
-  private depthTexture!: GPUTexture;
-  public depthTextureView!: GPUTextureView;
+  private depthTexture!: GPUTexture; // 深度纹理缓冲
+  public depthTextureView!: GPUTextureView; // 深度纹理缓冲视图
+  public readonly depthFormat: GPUTextureFormat = "depth24plus"; //深度纹理格式
 
+  /**
+   *
+   * @param device - 设备
+   * @param canvas - canvas
+   * @param context - canvas的上下文
+   * @param format - 颜色纹理格式
+   */
   private constructor(
     device: GPUDevice,
     canvas: RenderCanvas,
@@ -35,6 +42,7 @@ export class GPUContext {
 
     const device = await adapter.requestDevice();
 
+    // 添加事件监听器，输出所webgpu的错误信息
     device.addEventListener("uncapturederror", (event) => {
       console.error(
         "[WebGPU 验证错误]:",
@@ -46,6 +54,9 @@ export class GPUContext {
     const context = canvas.getContext("webgpu") as GPUCanvasContext | null;
     if (!context) throw new Error("无法获取 webgpu 上下文");
 
+    // 激活颜色纹理空间
+    // 浏览器会自动管理一个交换链（Swap Chain）
+    // 它会提供可供渲染的颜色纹理，并在提交帧后自动处理呈现在屏幕上的逻辑。
     const format = navigator.gpu.getPreferredCanvasFormat();
     context.configure({
       device,
@@ -58,6 +69,7 @@ export class GPUContext {
 
   /**
    * 主动调整画布像素尺寸与深度缓冲（Worker 与主线程通用）
+   * 注：深度缓冲的尺寸必须和画布像素尺寸完全一致
    * @param width 物理像素宽度（建议已乘以 devicePixelRatio）
    * @param height 物理像素高度（建议已乘以 devicePixelRatio）
    */

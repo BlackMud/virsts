@@ -21,11 +21,11 @@ export class PerspectiveCamera extends Node3D {
   private useLookAt = false;
 
   /**
-   * 相机的透视投影参数
+   * 透视投影相机的参数
    * @param fov - 相机垂直视角
    * @param aspect - 画布的宽高比
-   * @param near - 近裁剪面
-   * @param far - 远裁剪面
+   * @param near - 近裁剪面到相机眼睛的距离
+   * @param far - 远裁剪面到相机眼睛的距离
    */
   constructor(fov = 60, aspect = 1, near = 0.1, far = 1000) {
     super();
@@ -51,20 +51,21 @@ export class PerspectiveCamera extends Node3D {
   }
 
   /**
-   * 让相机盯住空间中的某个目标点
-   * @param x - 相机距离x轴的距离
-   * @param y - 相机距离y轴的距离
-   * @param z - 相机距离z轴的距离
+   * 让透视投影相机盯住空间中的某个目标点
+   * @param x - 相机距离目标x轴的距离
+   * @param y - 相机距离目标y轴的距离
+   * @param z - 相机距离目标z轴的距离
    * @returns this 返回相机的实例
    */
   lookAt(x: number, y: number, z: number): this {
     vec3.set(x, y, z, this.target);
+    this.markDirty();
     this.useLookAt = true;
     return this;
   }
 
   /**
-   * 取消相机的 lookAt 追踪，改为纯逆矩阵模式
+   * 取消透视投影相机的 lookAt 追踪，改为纯逆矩阵模式
    */
   cancelLookAt(): this {
     this.useLookAt = false;
@@ -155,7 +156,7 @@ export class OrthographicCamera extends Node3D {
   public readonly projectionMatrix: Mat4 = mat4.create(); //投影矩阵
   public readonly viewProjectionMatrix: Mat4 = mat4.create(); //视图投影矩阵
 
-  public useLookAt = false; // 是否指定观察点
+  public useLookAt = false;
   private readonly targetPoint: Vec3 = vec3.fromValues(0, 0, 0); // 观察的目标点
   private readonly upVector: Vec3 = vec3.fromValues(0, 1, 0); // 相机镜头方向的位置
 
@@ -219,7 +220,7 @@ export class OrthographicCamera extends Node3D {
 
   /**
    * 更新相机的矩阵
-   * @returns
+   * @returns 返回相机实例
    */
   updateCameraMatrices(): this {
     if (this.useLookAt) {

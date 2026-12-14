@@ -51,6 +51,7 @@ async function testOnlyNode3D(
   const projUBO = new DynamicUniformBuffer(device, 64, 1);
   // @group(1): 每个节点的 worldMatrix (16 floats) + 颜色 (4 floats) = 80 字节
   const objUBO = new DynamicUniformBuffer(device, 80, 4);
+  console.log(objUBO.elementFloatCount, objUBO.elementByteSize);
 
   // 1. 准备 core 渲染管线（只传顶点位置）
   const pipelineCache = new PipelineCache(device);

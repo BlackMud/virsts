@@ -5,10 +5,27 @@ import lamberShaderCode from "../shaders/lamber.wgsl?raw";
 import phongShaderCode from "../shaders/phong.wgsl?raw";
 import pbrShaderCode from "../shaders/pbr.wgsl?raw";
 
+//  @group(1) ：【材质资源频段】— 仅在切换不同材质实例时重新绑定（支持状态去重）
+// │  ▶ 标准材质布局 (Basic / Lambert / Phong):
+// │    • @binding(0) UniformBuffer (16B 或 32B): baseColor + specularParams
+// │    • @binding(1) GPUSampler: 双线性/Mipmap 纹理采样器 (全局缓存池复用)
+// │    • @binding(2) GPUTextureView: baseMap 基础色贴图 (无贴图时用 1×1 纯白兜底)
+// │  ▶ 物理渲染材质布局 (PBRMaterial):
+// │    • @binding(0) UniformBuffer (48B): baseColor + pbrFactors + emissiveFactor
+// │    • @binding(1) GPUSampler: 纹理采样器
+// │    • @binding(2) GPUTextureView: baseMap (基础反照率贴图)
+// │    • @binding(3) GPUTextureView: metallicRoughnessMap (G:粗糙度, B:金属度)
+// │    • @binding(4) GPUTextureView: normalMap (默认 1×1 平坦法线 128,128,255)
+// │    • @binding(5) GPUTextureView: emissiveMap (自发光贴图)
+
 export interface BaseMaterialOptions {
+  /** 材质的基础色 */
   color?: [number, number, number, number];
+  /** 材质的贴图 */
   map?: Texture2D | null;
+  /** 裁剪模式 */
   cullMode?: GPUCullMode;
+  /** 开启混合透明 */
   transparent?: boolean;
 }
 
@@ -33,7 +50,8 @@ export abstract class Material {
   private bindGroup: GPUBindGroup | null = null;
   protected isDirty = true;
 
-  // 所有标准材质共用完全一致的 @group(1) 布局：binding 0 (UBO), binding 1 (Sampler), binding 2 (Texture)
+  // 所有标准材质共用完全一致的 @group(1)
+  // 布局：binding 0 (UBO), binding 1 (Sampler), binding 2 (Texture)
   private static sharedLayoutCache = new WeakMap<
     GPUDevice,
     GPUBindGroupLayout
@@ -48,16 +66,29 @@ export abstract class Material {
     }
     if (options.transparent !== undefined) {
       this.transparent = options.transparent;
-      this.depthWriteEnabled = !options.transparent;
+      this.depthWriteEnabled = !options.transparent; // 开启透明混合后需要关闭深度写入
     }
   }
 
+  /**
+   * 设置颜色
+   * @param r - 红色通道
+   * @param g - 绿色通道
+   * @param b - 蓝色通道
+   * @param a - alpha值，透明度
+   * @return 返回材质实例
+   */
   setColor(r: number, g: number, b: number, a = 1): this {
     this.color = [r, g, b, a];
     this.isDirty = true;
     return this;
   }
 
+  /**
+   * 设置纹理贴图
+   * @param texture - 传入的贴图
+   * @returns 返回材质实例
+   */
   setMap(texture: Texture2D | null): this {
     this.map = texture;
     this.isDirty = true;
@@ -77,10 +108,14 @@ export abstract class Material {
   }
 
   /**
-   * 子类可选重写：在上传 UBO 前写入子类特有的额外参数（默认已由基类写入 [0..3] 的 baseColor）
+   * 子类可选重写：在上传 UBO 前写入子类特有的额外参数
+   * 注: 默认已由基类写入 [0..3] 的 baseColor
    */
   protected writeExtraUniforms(_ubo: UniformBuffer): void {}
 
+  /**
+   * 获取绑定组布局
+   */
   getBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
     let layout = Material.sharedLayoutCache.get(device);
     if (!layout) {
@@ -243,7 +278,9 @@ export interface PBRMaterialOptions extends BaseMaterialOptions {
    * 取值范围：通常0.0 ~ 2.0  
    * 控制法线贴图产生的表面凹凸深浅倍数。  
    * - 1.0：标准原图凹凸深度。  
-   * - 0.0：完全抹平凹凸细节（退化为光滑平面）；数值越大，划痕和铆钉的立体阴影越深。
+   * - 0.0：完全抹平凹凸细节（退化为光滑平面）  
+   *
+   * 数值越大，划痕和铆钉的立体阴影越深。
    */
   normalScale?: number;
 

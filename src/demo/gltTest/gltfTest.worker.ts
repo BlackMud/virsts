@@ -1,17 +1,17 @@
 /// <reference lib="webworker" />
-import { GPUContext, type RenderCanvas } from "../core/GPUContext";
-import { Node3D } from "../scene/Node3D";
-import { PerspectiveCamera } from "../scene/Camera";
-import { Geometry } from "../scene/Geometry";
-import { BasicMaterial, LambertMaterial } from "../scene/Material";
-import { Mesh } from "../scene/Mesh";
-import { PointLight } from "../scene/Light";
-import { ForwardRenderer } from "../renderer/forwardRenderers";
-import { OrbitControls } from "../controls/OrbitControls";
-import { GLTFLoader } from "../loader/GLTFLoader";
-import helmetUrl from "../../public/models/DamagedHelmet.glb?url";
-import { fitModelToSize } from "../scene/BoundingBox";
-import { Skybox } from "../scene/Skybox";
+import { GPUContext, type RenderCanvas } from "../../core/GPUContext";
+import { Node3D } from "../../scene/Node3D";
+import { PerspectiveCamera } from "../../scene/Camera";
+import { Geometry } from "../../scene/Geometry";
+import { BasicMaterial, LambertMaterial } from "../../scene/Material";
+import { Mesh } from "../../scene/Mesh";
+import { PointLight } from "../../scene/Light";
+import { ForwardRenderer } from "../../renderer/ForwardRenderers";
+import { OrbitControls } from "../../controls/OrbitControls";
+import { GLTFLoader } from "../../loader/GLTFLoader";
+import helmetUrl from "../../../public/models/DamagedHelmet.glb?url";
+import { fitModelToSize } from "../../scene/BoundingBox";
+import { Skybox } from "../../scene/Skybox";
 
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
@@ -78,13 +78,8 @@ async function initGLTFScene(
 
   // 1. 配置三点布光：一盏柔和的斜上方平行光 + 两盏彩色环绕点光源
   renderer.directionalLight.setDirection(0.8, 1.0, 0.5);
-  renderer.directionalLight.intensity = 0.15;
+  renderer.directionalLight.intensity = 0.2;
   renderer.ambientIntensity = 0.04;
-
-  const warmLight = new PointLight([2.5, 1.0, 0], [1.0, 0.75, 0.35], 0.8);
-  const coolLight = new PointLight([-2.5, -0.5, 0], [0.25, 0.65, 1.0], 0.8);
-  renderer.addPointLight(warmLight);
-  renderer.addPointLight(coolLight);
 
   activeScene = new Node3D();
 
@@ -102,6 +97,12 @@ async function initGLTFScene(
   camera.setPosition(0, 2.5, 8.8).lookAt(0, 0, 0);
   controls = new OrbitControls(camera);
   controls.minRadius = 1.2;
+
+  // 两个点光源
+  const warmLight = new PointLight([2.5, 1.0, 0], [1.0, 0.75, 0.35], 0.8);
+  const coolLight = new PointLight([-2.5, -0.5, 0], [0.25, 0.65, 1.0], 0.8);
+  renderer.addPointLight(warmLight);
+  renderer.addPointLight(coolLight);
 
   // 3. 创建两个小发光球体，用来可视化两盏点光源在空间中的实时飞行轨迹
   const lightBulbGeo = Geometry.createSphere(gpu.device, 0.08, 16, 12);

@@ -210,8 +210,10 @@ export class ForwardRenderer {
     this.frameUBO.upload();
 
     // 3. 收集并上传合批物体变换矩阵
-    const { opaqueBatches, transparentBatches } =
-      this.batcher.prepareBatches(scene);
+    const { opaqueBatches, transparentBatches } = this.batcher.prepareBatches(
+      scene,
+      camera.viewProjectionMatrix,
+    );
 
     const encoder = this.device.createCommandEncoder();
 
@@ -247,6 +249,7 @@ export class ForwardRenderer {
 
     this.drawBatchList(pass, opaqueBatches);
 
+    // 渲染天空盒子
     if (this.skybox) {
       this.skybox.render(
         pass,

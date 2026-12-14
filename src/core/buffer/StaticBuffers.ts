@@ -5,6 +5,9 @@ import type {
   TypedArray,
 } from "./BufferInterfaces";
 
+/**
+ * 定义一个管理GPUBuffer的包装类
+ */
 export class GPUBufferWrapper implements IGPUBuffer {
   public readonly buffer: GPUBuffer;
   public readonly byteLength: number;
@@ -74,15 +77,6 @@ export class VertexBuffer extends GPUBufferWrapper implements IVertexBuffer {
 
 /**
  * 静态索引缓冲 (Index Buffer)
- *
- * @argument device - GPUDevice 实例
- * @argument data - 索引数据，支持 Uint16Array 或 Uint32Array
- * @argument label - 可选：缓冲标签，便于调试
- * @returns IndexBuffer 实例
- * @example
- * ```typescript
- * const indexBuffer = new IndexBuffer(device, new Uint16Array([0, 1, 2]));
- * ```
  */
 export class IndexBuffer extends GPUBufferWrapper implements IIndexBuffer {
   /** 索引数量 */

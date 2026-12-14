@@ -1,7 +1,12 @@
 import type { IGPUBuffer, IVertexBuffer } from "./BufferInterfaces";
 import { GPUBufferWrapper } from "./StaticBuffers";
 
-// 动态缓冲基类，支持动态增长容量和按帧重置游标
+/**
+ * 定义一个动态缓冲抽象基类  
+ * 该类封装了通用的方法和属性  
+ * 通用的方法包括：缓冲的初始化，分配，容量检查和自动扩容，更新，销毁，重置游标  
+ * 抽象方法onBufferReallocated(): 当触发容量扩充时，要重新设置绑定组
+ */
 export abstract class DynamicBufferBase implements IGPUBuffer {
   protected readonly device: GPUDevice;
   protected readonly usage: GPUBufferUsageFlags;
@@ -122,6 +127,7 @@ export abstract class DynamicBufferBase implements IGPUBuffer {
     this.bufferWrapper.write(usedSlice, 0);
   }
 
+  /**获取缓冲buffer */
   get rawBuffer(): GPUBuffer {
     return this.bufferWrapper.buffer;
   }
@@ -213,6 +219,9 @@ export class DynamicUniformBuffer extends DynamicBufferBase {
     return slotIndex * this.elementByteSize;
   }
 
+  /**
+   * 获取绑定组
+   */
   get group(): GPUBindGroup {
     return this.bindGroup;
   }
@@ -223,8 +232,10 @@ export class DynamicUniformBuffer extends DynamicBufferBase {
  * 适用于需要在 GPU 上进行读写操作的场景，如计算着色器中的数据交换
  * @example
  * const dynamicSBO = new DynamicStorageBuffer(device, 64, 4, false, "obj models");
- * 第一个参数是 GPUDevice，第二个参数是每个元素的字节大小（如 4x4 矩阵为 64 字节），
- * 第三个参数是初始容量（元素数量），第四个参数表示是否允许 GPU 端读写（true 为可读写，false 为只写），
+ * 第一个参数是 GPUDevice  
+ * 第二个参数是每个元素的字节大小（如 4x4 矩阵为 64 字节)  
+ * 第三个参数是初始容量（元素数量）  
+ * 第四个参数表示是否允许 GPU 端读写（true 为可读写，false 为只写）  
  * 第五个参数是缓冲标签，用于调试
  */
 export class DynamicStorageBuffer extends DynamicBufferBase {

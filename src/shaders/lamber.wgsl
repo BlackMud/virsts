@@ -1,15 +1,16 @@
 struct FrameUniforms {
-    viewProj: mat4x4<f32>,
-    lightViewProj: mat4x4<f32>,
-    cameraPosAndLightCount: vec4<f32>,
-    dirLightDirAndIntensity: vec4<f32>,
-    dirLightColorAndAmbient: vec4<f32>,
+    viewProj: mat4x4<f32>, //视图投影矩阵
+    lightViewProj: mat4x4<f32>, //正交相机投影矩阵
+    cameraPosAndLightCount: vec4<f32>, //相机位置和点光源数量
+    dirLightDirAndIntensity: vec4<f32>, //平行光向量和强度
+    dirLightColorAndAmbient: vec4<f32>, //平行光颜色和环境光亮度
     spotLightCountAndPad: vec4<f32>, //聚光灯数量
 }
 
+// 点光源
 struct PointLight {
-    posAndIntensity: vec4<f32>,
-    colorAndPad: vec4<f32>,
+    posAndIntensity: vec4<f32>, //点光源的位置和强度
+    colorAndPad: vec4<f32>, //点光源的颜色
 }
 
 // 聚光灯
@@ -19,9 +20,10 @@ struct SpotLight {
     colorAndOuterCos: vec4<f32>, // rgb = 颜色, w = cos(outerAngle)
 }
 
+// 模型对象矩阵
 struct ObjectMatrices {
-    model: mat4x4<f32>,
-    normalMatrix: mat4x4<f32>,
+    model: mat4x4<f32>, // 模型矩阵
+    normalMatrix: mat4x4<f32>, //法线矩阵
 }
 
 struct MaterialUniforms {
@@ -75,7 +77,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
             obj.normalMatrix[1].xyz,
             obj.normalMatrix[2].xyz,
         );
-    out.worldNormal = nMat3 * in.normal;
+    out.worldNormal = nMat3 * in.normal; //矩阵变换后的法线向量
     out.uv = in.uv;
     return out;
 }

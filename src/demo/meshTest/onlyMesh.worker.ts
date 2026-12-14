@@ -1,12 +1,12 @@
 /// <reference lib="webworker" />
-import { GPUContext, type RenderCanvas } from "../core/GPUContext";
-import { UniformBuffer } from "../core/buffer";
-import { Texture2D } from "../core/Texture";
-import { PipelineCache } from "../core/PipelineCache";
-import { PerspectiveCamera } from "../scene/Camera";
-import { Geometry } from "../scene/Geometry";
-import { BasicMaterial } from "../scene/Material";
-import { Mesh } from "../scene/Mesh";
+import { GPUContext, type RenderCanvas } from "../../core/GPUContext";
+import { UniformBuffer } from "../../core/buffer";
+import { Texture2D } from "../../core/Texture";
+import { PipelineCache } from "../../core/PipelineCache";
+import { PerspectiveCamera } from "../../scene/Camera";
+import { Geometry } from "../../scene/Geometry";
+import { BasicMaterial } from "../../scene/Material";
+import { Mesh } from "../../scene/Mesh";
 
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;

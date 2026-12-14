@@ -5,7 +5,7 @@ import { PerspectiveCamera } from "../scene/Camera";
 import { Geometry } from "../scene/Geometry";
 import { BasicMaterial } from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
-import { ForwardRenderer } from "../renderer/ForwardRenderer";
+import { ForwardRenderer } from "../renderer/ForwardRenderers";
 import { OrbitControls } from "../controls/OrbitControls";
 
 let gpu: GPUContext | null = null;

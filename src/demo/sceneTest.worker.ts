@@ -11,7 +11,7 @@ import {
 } from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
 import { PointLight } from "../scene/Light";
-import { ForwardRenderer } from "../renderer/ForwardRenderer";
+import { ForwardRenderer } from "../renderer/ForwardRenderers";
 import { OrbitControls } from "../controls/OrbitControls";
 
 let gpu: GPUContext | null = null;

@@ -4,6 +4,21 @@ import {
   type IVertexBuffer,
   type IIndexBuffer,
 } from "../core/buffer";
+import { Box3 } from "./BoundingBox";
+
+/**
+ * 开发视锥体剔除（Frustum Culling），只需在 SceneBatcher 中添加六平面检测  
+ * 就能在大规模场景下自动跳过屏幕外物体的矩阵上传与绘制，无需修改任何着色器。  
+ *
+ * 核心原理：Gribb-Hartmann 六平面提取 + AABB 包围盒检测  
+ * - 1. 提取六平面：直接从相机的 viewProjectionMatrix（列主序 4×4 矩阵）中提取左、右、下、上、近、远 6 个裁剪平面  
+ *      注意适配 WebGPU 的近平面深度 Z >= 0）。
+ * - 2. 局部包围盒缓存 + 世界包围盒变换：在 Geometry 中缓存局部空间的 localBox（只算一次）；  
+ *      每帧渲染时仅用当前 mesh.worldMatrix 的 3×3 绝对值矩阵快速推导出世界空间的 worldBox（免去遍历所有顶点的开销）。
+ * - 3. 投影半径检测（P-Vertex 判定）：
+ *      只需计算包围盒半长 extents 在平面法线上的投影半径 r，若球心到平面距离 d < -r  
+ *      说明整个包围盒完全在视锥体之外，直接剔除！
+ */
 
 /**
  * 引擎标准顶点属性端口规范（与 WGSL @location 一一对应）
@@ -46,6 +61,9 @@ export class Geometry {
   // 保存cpu侧的顶点数据，通常用于存储外部加载的模型，用来计算包围盒
   private positionData: Float32Array | null = null;
 
+  // 局部包围盒
+  private _boundingBox: Box3 | null = null;
+
   constructor(device: GPUDevice) {
     this.device = device;
   }
@@ -73,6 +91,7 @@ export class Geometry {
   ): this {
     if (name === "position") {
       this.positionData = data; // 记录cpu端顶点位置信息便于计算天包围盒
+      this._boundingBox = null; // 顶点更新时使旧包围盒失效
     }
     const shaderLocation = customLocation ?? ATTRIBUTE_LOCATIONS[name];
     if (shaderLocation === undefined) {
@@ -142,6 +161,7 @@ export class Geometry {
     }
     if (entry.buffer instanceof VertexBuffer) {
       entry.buffer.write(data);
+      this._boundingBox = null;
     }
   }
 
@@ -169,6 +189,7 @@ export class Geometry {
 
   /**
    * 获取供 PipelineCache 使用的顶点缓冲布局数组（按 slot 顺序排列）
+   * @returns 返回顶点缓冲布局数组
    */
   getVertexBufferLayouts(): GPUVertexBufferLayout[] {
     if (this.isLayoutDirty) {
@@ -183,6 +204,7 @@ export class Geometry {
 
   /**
    * 在 RenderPass 中自动绑定所有属性槽位与索引缓冲
+   * @param - 传入要绑定的渲染通道命令编码器
    */
   bind(pass: GPURenderPassEncoder): void {
     for (const attr of this.attributes.values()) {
@@ -198,6 +220,9 @@ export class Geometry {
 
   /**
    * 执行绘制调用（自动区分索引绘制与非索引绘制，支持传入 firstInstance 索引模型矩阵）
+   * @param pass - 渲染通道命令编码器，用来执行绘制调用的
+   * @param instanceCount - 要绘制的实例个数。
+   * @param firstInstance - 第一个绘制的实例索引编号
    */
   draw(pass: GPURenderPassEncoder, instanceCount = 1, firstInstance = 0): void {
     if (this.indexBuffer) {
@@ -216,6 +241,33 @@ export class Geometry {
     }
   }
 
+  /**
+   * 获取几何体局部空间的 AABB 包围盒（惰性计算并缓存）
+   */
+  get boundingBox(): Box3 {
+    if (!this._boundingBox) {
+      this._boundingBox = new Box3();
+      const data = this.positionData;
+      if (data) {
+        for (let i = 0; i < data.length; i += 3) {
+          const x = data.at(i) ?? 0;
+          const y = data.at(i + 1) ?? 0;
+          const z = data.at(i + 2) ?? 0;
+          this._boundingBox.expandByPoint(x, y, z);
+        }
+      }
+      if (this._boundingBox.isEmpty()) {
+        this._boundingBox
+          .expandByPoint(-0.5, -0.5, -0.5)
+          .expandByPoint(0.5, 0.5, 0.5);
+      }
+    }
+    return this._boundingBox;
+  }
+
+  /**
+   * 销毁几何体的资源
+   */
   destroy(): void {
     for (const attr of this.attributes.values()) {
       attr.buffer.destroy();
@@ -306,6 +358,9 @@ export class Geometry {
 
   /**
    * 创建 XZ 平面（默认朝向 +Y 轴，适合做地面）
+   * @param device - 宽度(水平x轴)
+   * @param depth - 深度(前后z轴)
+   * @return 返回几何体的实例
    */
   static createPlane(device: GPUDevice, width = 1, depth = 1): Geometry {
     const hw = width * 0.5;

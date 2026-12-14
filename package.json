@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-sdk-client": "^0.0.1-rc.1",
     "@types/node": "^26.6.11",
     "@webgpu/types": "^0.1.74",
     "electron": "^45.7.0",

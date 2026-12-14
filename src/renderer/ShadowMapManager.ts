@@ -13,12 +13,12 @@ export class ShadowMapManager {
   public readonly mapSize: number;
   public readonly target = vec3.fromValues(0, 0, 0);
 
-  public readonly camera: OrthographicCamera;
-  public readonly depthTexture: GPUTexture;
-  public readonly depthView: GPUTextureView;
-  public readonly sampler: GPUSampler;
+  public readonly camera: OrthographicCamera; //正交投影相机
+  public readonly depthTexture: GPUTexture; // 阴影贴图的纹理空间
+  public readonly depthView: GPUTextureView; // 阴影贴图的纹理视图
+  public readonly sampler: GPUSampler; // 阴影贴图的采样器
 
-  private readonly lightUBO: UniformBuffer;
+  private readonly lightUBO: UniformBuffer; // 光源空间的视图投影矩阵缓冲
   private readonly bindGroupLayout: GPUBindGroupLayout;
   private readonly bindGroup: GPUBindGroup;
   private readonly pipelineLayout: GPUPipelineLayout;
@@ -73,6 +73,10 @@ export class ShadowMapManager {
     });
   }
 
+  /**
+   * 更新光源信息
+   * @param directionalLight - 光源实例，因为光线是平行的通常用平行光类来描述太阳的光照
+   */
   update(directionalLight: DirectionalLight): void {
     const tx = this.target.at(0) ?? 0;
     const ty = this.target.at(1) ?? 0;
@@ -84,11 +88,16 @@ export class ShadowMapManager {
 
     this.camera.setPosition(lx, ly, lz).lookAt(tx, ty, tz);
     this.camera.updateCameraMatrices();
-
     this.lightUBO.set(this.camera.viewProjectionMatrix, 0);
     this.lightUBO.upload();
   }
 
+  /**
+   * 深度图渲染通道
+   * @param encoder - 命令编码器
+   * @param modelStorage - 模型矩阵，法线矩阵缓冲
+   * @param opaqueBatches - 非透明材质的mesh对象列表
+   */
   renderPass(
     encoder: GPUCommandEncoder,
     modelStorage: DynamicStorageBuffer,
