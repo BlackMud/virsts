@@ -1,8 +1,8 @@
 import { mat4, vec3, type Mat4, type Vec3 } from "wgpu-matrix";
 
 export class Node3D {
-  public name = "";
-  public visible = true; // 是否可见（用于剔除或调试）
+  public name: string = "";
+  public visible: boolean = true; // 是否可见（用于剔除或调试）
 
   // 局部变换属性
   public readonly position: Vec3 = vec3.fromValues(0, 0, 0);
@@ -14,9 +14,9 @@ export class Node3D {
   public readonly worldMatrix: Mat4 = mat4.identity();
 
   // 双层脏标记与世界矩阵版本号
-  private localDirty = true;
-  private worldDirty = true;
-  public worldMatrixVersion = 0;
+  private localDirty: boolean = true;
+  private worldDirty: boolean = true;
+  public worldMatrixVersion: number = 0;
 
   // 层级关系
   public parent: Node3D | null = null;
@@ -146,6 +146,42 @@ export class Node3D {
     }
   }
 
+  /**
+   * 克隆出的新模型树共享原本的 Geometry 和 Material 引用
+   *
+   */
+  clone(): Node3D {
+    const copy = new Node3D();
+    copy.name = this.name;
+    copy.visible = this.visible;
+    vec3.copy(this.position, copy.position);
+    vec3.copy(this.rotation, copy.rotation);
+    vec3.copy(this.scale, copy.scale);
+    copy.markDirty();
+
+    for (const child of this.children) {
+      copy.add(child.clone());
+    }
+    return copy;
+  }
+
+  /**
+   * 对每个节点进行调色，需要派生类中自己重写这个方法
+   */
+  protected applyTintColor(
+    _r: number,
+    _g: number,
+    _b: number,
+    _a: number,
+  ): void {}
+
+  /** 设置节点的颜色值 */
+  setTintColor(r: number, g: number, b: number, a = 1): this {
+    this.traverse((node) => {
+      node.applyTintColor(r, g, b, a);
+    });
+    return this;
+  }
   /**
    * 深度优先遍历整棵子树
    */

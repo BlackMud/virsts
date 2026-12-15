@@ -16,7 +16,7 @@ export interface RenderBatch {
 
 export class SceneBatcher {
   public readonly modelStorage: DynamicStorageBuffer;
-  private readonly objectDataPack = new Float32Array(32); // 16 model + 16 normalMatrix
+  private readonly objectDataPack = new Float32Array(36); // 16 model + 16 normalMatrix + 4 baseColor
   // private readonly tempNormalMat = mat4.create();
 
   public frustumCulling = true; //开启视锥体剔除功能
@@ -24,13 +24,18 @@ export class SceneBatcher {
   private readonly frustum = new Frustum(); //实例化一个视锥体
   private readonly tempWorldBox = new Box3(); // 实例化一个临时绑定盒
 
+  //非透明材质的mesh组
   private readonly opaqueGroupMap = new Map<Material, Map<Geometry, Mesh[]>>();
+
+  //透明材质的mesh组
   private readonly transparentGroupMap = new Map<
     Material,
     Map<Geometry, Mesh[]>
   >();
-  private readonly meshArrayPool: Mesh[][] = []; //建立一个mesh array缓冲池，避免重复重复创建，回收等性能开销
-  // 新增法线矩阵缓存池
+
+  //建立一个mesh array缓冲池，避免重复重复创建，回收等性能开销
+  private readonly meshArrayPool: Mesh[][] = [];
+  // 法线矩阵缓存池
   private readonly normalMatCache = new WeakMap<
     Mesh,
     { version: number; normalMat: Mat4 }
@@ -39,7 +44,7 @@ export class SceneBatcher {
   constructor(device: GPUDevice, initialCapacity = 1024) {
     this.modelStorage = new DynamicStorageBuffer(
       device,
-      128,
+      144,
       initialCapacity,
       false,
       "SceneBatcher Object Matrices",
@@ -57,9 +62,11 @@ export class SceneBatcher {
     const maxY = localBox.max.at(1) ?? 0;
     const maxZ = localBox.max.at(2) ?? 0;
 
+    // 中心点坐标
     const cx = (minX + maxX) * 0.5;
     const cy = (minY + maxY) * 0.5;
     const cz = (minZ + maxZ) * 0.5;
+
     const ex = (maxX - minX) * 0.5;
     const ey = (maxY - minY) * 0.5;
     const ez = (maxZ - minZ) * 0.5;
@@ -95,6 +102,12 @@ export class SceneBatcher {
     outBox.max[2] = worldCz + worldEz;
   }
 
+  /**
+   * 按材质的透明类型进行mesh合批
+   * @param scene
+   * @param viewProjectionMatrix
+   * @returns
+   */
   prepareBatches(
     scene: Node3D,
     viewProjectionMatrix?: Mat4,
@@ -149,6 +162,7 @@ export class SceneBatcher {
     const transparentBatches = this.buildBatches(this.transparentGroupMap);
     this.modelStorage.upload();
 
+    // console.log(`meshCount:${opaqueBatches.length},instanceCount`);
     return { opaqueBatches, transparentBatches };
   }
 
@@ -178,17 +192,17 @@ export class SceneBatcher {
 
           // 仅当该物体的 worldMatrixVersion 发生变化时，才重新求逆转置！
           if (cached.version !== mesh.worldMatrixVersion) {
-            mat4.invert(mesh.worldMatrix, cached.normalMat);
-            mat4.transpose(cached.normalMat, cached.normalMat);
+            mat4.invert(mesh.worldMatrix, cached.normalMat); // 视图矩阵 = 世界矩阵的逆
+            mat4.transpose(cached.normalMat, cached.normalMat); // 正交投影矩阵= 视图矩阵的转置
             cached.version = mesh.worldMatrixVersion;
           }
 
-          this.objectDataPack.set(mesh.worldMatrix, 0);
-          this.objectDataPack.set(cached.normalMat, 16);
-          //mat4.invert(mesh.worldMatrix, this.tempNormalMat); // 视图矩阵 = 世界矩阵的逆
-          // mat4.transpose(this.tempNormalMat, this.tempNormalMat); // 正交投影矩阵= 视图矩阵的转置
-          // this.objectDataPack.set(mesh.worldMatrix, 0);
-          // this.objectDataPack.set(this.tempNormalMat, 16);
+          this.objectDataPack.set(mesh.worldMatrix, 0); // 世界矩阵
+          this.objectDataPack.set(cached.normalMat, 16); // 法线矩阵
+          this.objectDataPack[32] = mesh.instanceColor[0]; // 材质baseColor
+          this.objectDataPack[33] = mesh.instanceColor[1];
+          this.objectDataPack[34] = mesh.instanceColor[2];
+          this.objectDataPack[35] = mesh.instanceColor[3];
 
           const slotIndex = this.modelStorage.push(this.objectDataPack);
           if (i === 0) {

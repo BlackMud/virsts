@@ -17,6 +17,7 @@ struct PointLight {
 struct ObjectMatrices {
     model: mat4x4<f32>,
     normalMatrix: mat4x4<f32>,
+    instanceColor: vec4<f32>,
 }
 
 // 聚光灯
@@ -77,6 +78,7 @@ struct VertexOutput {
     @location(0) worldPos: vec3<f32>,
     @location(1) worldNormal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) instanceColor: vec4<f32>,
 }
 
 const PI: f32 = 3.14159265359;
@@ -96,6 +98,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
         );
     out.worldNormal = nMat3 * in.normal;
     out.uv = in.uv;
+    out.instanceColor = obj.instanceColor;
     return out;
 }
 
@@ -213,7 +216,7 @@ fn evaluatePBR(
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let baseSample = textureSample(baseMap, baseSampler, in.uv) * mat.baseColor;
+    let baseSample = textureSample(baseMap, baseSampler, in.uv) * mat.baseColor * in.instanceColor;
     let albedo = baseSample.rgb;
 
     // glTF 规范：G 通道为粗糙度，B 通道为金属度

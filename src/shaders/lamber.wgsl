@@ -24,6 +24,7 @@ struct SpotLight {
 struct ObjectMatrices {
     model: mat4x4<f32>, // 模型矩阵
     normalMatrix: mat4x4<f32>, //法线矩阵
+    instanceColor: vec4<f32>, // 材质的baseColor
 }
 
 struct MaterialUniforms {
@@ -62,6 +63,7 @@ struct VertexOutput {
     @location(0) worldPos: vec3<f32>,
     @location(1) worldNormal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) instanceColor: vec4<f32>,
 }
 
 @vertex
@@ -79,6 +81,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
         );
     out.worldNormal = nMat3 * in.normal; //矩阵变换后的法线向量
     out.uv = in.uv;
+    out.instanceColor = obj.instanceColor;
     return out;
 }
 
@@ -117,7 +120,7 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let texColor = textureSample(baseMap, baseSampler, in.uv);
-    let albedo = texColor * mat.baseColor;
+    let albedo = texColor * mat.baseColor * in.instanceColor;
 
     //归一化法线向量
     let N = normalize(in.worldNormal);

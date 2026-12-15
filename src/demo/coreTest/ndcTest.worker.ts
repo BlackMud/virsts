@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
-import { GPUContext, type RenderCanvas } from "../core/GPUContext";
-import { VertexBuffer } from "../core/buffer";
-import { PipelineCache } from "../core/PipelineCache";
+import { GPUContext, type RenderCanvas } from "../../core/GPUContext";
+import { VertexBuffer } from "../../core/buffer";
+import { PipelineCache } from "../../core/PipelineCache";
 
 // 极简直通着色器：不做任何矩阵变换，直接把传入的 vec3(x, y, z) 当作 NDC 坐标输出！
 const ndcShaderCode = /* wgsl */ `

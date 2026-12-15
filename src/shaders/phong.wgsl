@@ -27,6 +27,7 @@ struct MaterialUniforms {
 struct ObjectMatrices {
     model: mat4x4<f32>,
     normalMatrix: mat4x4<f32>,
+    instanceColor: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -61,6 +62,7 @@ struct VertexOutput {
     @location(0) worldPos: vec3<f32>,
     @location(1) worldNormal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) instanceColor: vec4<f32>,
 }
 
 @vertex
@@ -78,6 +80,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
         );
     out.worldNormal = nMat3 * in.normal;
     out.uv = in.uv;
+    out.instanceColor = obj.instanceColor;
     return out;
 }
 
@@ -132,7 +135,7 @@ fn calcBlinnPhong(
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let texColor = textureSample(baseMap, baseSampler, in.uv);
-    let albedo = texColor * mat.baseColor;
+    let albedo = texColor * mat.baseColor * in.instanceColor;
 
     let N = normalize(in.worldNormal);
     let V = normalize(frame.cameraPosAndLightCount.xyz - in.worldPos);

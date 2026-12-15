@@ -5,6 +5,7 @@ struct ShadowFrame {
 struct ObjectMatrices {
     model: mat4x4<f32>,
     normalMatrix: mat4x4<f32>,
+    instanceColor: vec4<f32>,
 }
 
 @group(0) @binding(0)

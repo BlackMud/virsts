@@ -1,8 +1,8 @@
 /// <reference lib="webworker" />
 import { mat4, vec3 } from "wgpu-matrix";
-import { GPUContext, type RenderCanvas } from "../core/GPUContext";
-import { UniformBuffer, DynamicVertexBuffer } from "../core/buffer";
-import { PipelineCache } from "../core/PipelineCache";
+import { GPUContext, type RenderCanvas } from "../../core/GPUContext";
+import { UniformBuffer, DynamicVertexBuffer } from "../../core/buffer";
+import { PipelineCache } from "../../core/PipelineCache";
 
 const shaderCode = /* wgsl */ `
 struct Uniforms {

@@ -89,7 +89,7 @@ async function initGLTFScene(
     color: [0.65, 0.68, 0.72, 1.0],
     cullMode: "none",
   });
-  const ground = new Mesh(groundGeo, groundMat).setPosition(0, -2.2, 0);
+  const ground = new Mesh(groundGeo, groundMat, "地面").setPosition(0, -2.2, 0);
   activeScene.add(ground);
 
   // 2. 初始化相机与轨道控制器（近距离观察高精度模型）
@@ -111,12 +111,14 @@ async function initGLTFScene(
     new BasicMaterial({
       color: [1.0, 0.85, 0.45, 1.0],
     }),
+    "红色光点",
   );
   const coolOrb = new Mesh(
     lightBulbGeo,
     new BasicMaterial({
       color: [0.35, 0.75, 1.0, 1.0],
     }),
+    "蓝色光点",
   );
   activeScene.add(warmOrb);
   activeScene.add(coolOrb);
@@ -124,9 +126,38 @@ async function initGLTFScene(
   // 4. 使用 GLTFLoader 异步加载外部 .glb 高精度模型
   gltfLoader = new GLTFLoader(gpu.device);
   const rawRoot = await gltfLoader.load(helmetUrl);
-  currentModelRoot = fitModelToSize(rawRoot, 2.2);
-  currentModelRoot.setScale(1.0, 1.0, 1.0).setPosition(0.0, 1.0, 0.0);
-  activeScene.add(currentModelRoot);
+  const modelRoot = fitModelToSize(rawRoot, 2.2);
+  modelRoot.setScale(1.0, 1.0, 1.0).setPosition(0.0, 1.0, 0.0);
+  modelRoot.name = "战盔";
+
+  //  Define a palette of distinct instance tint colors [R, G, B]
+  const tintPalette: Array<[number, number, number]> = [
+    [1.0, 0.25, 0.25], // Crimson Red
+    [1.0, 0.85, 0.25], // Royal Gold
+    [1.0, 1.0, 1.0], // Original Default (Unmodified)
+    [0.25, 0.95, 0.55], // Emerald Green
+    [0.3, 0.75, 1.0], // Cyber Cyan
+  ];
+
+  // 2. Group all cloned helmets into a parent container
+  const helmetRow = new Node3D();
+  const spacing = 2.6;
+  const startX = -((tintPalette.length - 1) * spacing) * 0.5;
+
+  for (let i = 0; i < tintPalette.length; i++) {
+    const tint = tintPalette.at(i);
+    if (!tint) continue;
+
+    // Clone shares the exact same Geometry & PBRMaterial references!
+    const helmetClone = modelRoot
+      .clone()
+      .setPosition(startX + i * spacing, 0, 0)
+      .setTintColor(tint[0], tint[1], tint[2], 1.0);
+
+    helmetRow.add(helmetClone);
+  }
+  activeScene.add(helmetRow);
+  currentModelRoot = helmetRow;
 
   // 在高空架设一盏暖白色舞台聚光灯（内角 14°，外角 24°）
   // const stageSpot = new SpotLight(
@@ -151,7 +182,7 @@ async function initGLTFScene(
     const t = timeMs * 0.001;
 
     // 模型缓慢左右展示旋转
-    currentModelRoot!.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
+    // currentModelRoot!.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
 
     // 1. 计算当前时刻在 0 ~ 5 米之间的往返距离（两头带自然加减速）
     // const progress = (1 - Math.cos(t * 1.2)) * 0.5; // 0 -> 1 -> 0 循环
@@ -162,6 +193,11 @@ async function initGLTFScene(
     // renderer.shadowCameraTarget.set([hX, 0, -hZ]); // 更新阴影相机的观察点位置
 
     // stageSpot.lookAt(0.0, 0.0, 0.0);
+
+    for (let i = 0; i < helmetRow.children.length; i++) {
+      const child = helmetRow.children.at(i);
+      child?.setRotation(0, t * 0.6 + i * 0.4, 0);
+    }
 
     // 两盏彩色点光源一高一低围绕模型交错公转
     const wx = Math.cos(t * 1.1) * 2.4;

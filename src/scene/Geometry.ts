@@ -40,6 +40,7 @@ export type vertexName = "position" | "normal" | "uv" | "color";
  * 因为 Geometry 采用分缓冲存储（SoA）模式，每个顶点属性都对应一个独立的 GPUBuffer
  * 支持按属性名设置顶点数据，自动生成 GPUBuffer 并维护布局信息
  * 适用于渲染管线中需要绑定顶点缓冲和索引缓冲的场景
+ *
  * @param name 顶点属性名（如 "position" | "normal" | "uv" | "color"）
  * @param slot 顶点属性槽位编号（对应 setVertexBuffer 的 slot）
  * @param shaderLocation 对应 WGSL @location 编号

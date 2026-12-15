@@ -1,8 +1,8 @@
 /// <reference lib="webworker" />
 import { mat4, vec3 } from "wgpu-matrix";
-import { GPUContext, type RenderCanvas } from "../core/GPUContext";
-import { VertexBuffer, IndexBuffer, UniformBuffer } from "../core/buffer";
-import { PipelineCache } from "../core/PipelineCache";
+import { GPUContext, type RenderCanvas } from "../../core/GPUContext";
+import { VertexBuffer, IndexBuffer, UniformBuffer } from "../../core/buffer";
+import { PipelineCache } from "../../core/PipelineCache";
 
 // 纯着色器：只接收一个组合好的 transform 矩阵（Projection * Model）
 const shaderCode = /* wgsl */ `
