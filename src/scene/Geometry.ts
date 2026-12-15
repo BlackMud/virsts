@@ -272,6 +272,20 @@ export class Geometry {
   }
 
   /**
+   * 获取顶点属性的顶点数量
+   */
+  getVertexCount(name: vertexName): number | undefined {
+    return this.attributes.get(name)?.buffer.vertexCount;
+  }
+
+  /**
+   * 获取顶点属性的步长
+   */
+  getVertexArrayStride(name: vertexName): number | undefined {
+    return this.attributes.get(name)?.buffer.arrayStride;
+  }
+
+  /**
    * 销毁几何体的资源
    */
   destroy(): void {
