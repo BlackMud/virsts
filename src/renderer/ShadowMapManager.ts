@@ -105,6 +105,8 @@ export class ShadowMapManager {
   ): void {
     if (!this.enabled) return;
 
+    // 只需要生成深度贴图，不需要写入颜色附件
+    // 每帧开始之前都要清空重置深度值为1.0
     const pass = encoder.beginRenderPass({
       label: "ShadowMap Pass",
       colorAttachments: [],

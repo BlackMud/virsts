@@ -70,7 +70,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
     let obj = objects[instanceIdx];
     let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
     out.clipPos = frame.viewProj * worldPosition;
-    out.worldPos = worldPosition.xyz;
+    out.worldPos = worldPosition.xyz; // 变换后的世界顶点坐标
 
     let nMat3 = mat3x3<f32>(
             obj.normalMatrix[0].xyz,
@@ -82,9 +82,14 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
     return out;
 }
 
+// 计算阴影影响因子
 fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
+    // 通过光源视图投影矩阵将坐标位置映射到的光源的裁剪空间
     let lightClip = frame.lightViewProj * vec4<f32>(worldPos, 1.0);
+
+    //透视除法映射到ndc，因为正交投影 w = 1，实际上lightClip就是ndc。
     let ndc = lightClip.xyz / lightClip.w;
+
     let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 
     let bias = max(0.004 * (1.0 - dot(N, L)), 0.0008);
@@ -113,6 +118,8 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let texColor = textureSample(baseMap, baseSampler, in.uv);
     let albedo = texColor * mat.baseColor;
+
+    //归一化法线向量
     let N = normalize(in.worldNormal);
 
     // 1. 环境光

@@ -31,6 +31,11 @@ export const ATTRIBUTE_LOCATIONS: Record<string, number> = {
 };
 
 /**
+ * 顶点名称
+ */
+export type vertexName = "position" | "normal" | "uv" | "color";
+
+/**
  * 顶点属性条目，封装顶点属性和索引缓冲的管理
  * 因为 Geometry 采用分缓冲存储（SoA）模式，每个顶点属性都对应一个独立的 GPUBuffer
  * 支持按属性名设置顶点数据，自动生成 GPUBuffer 并维护布局信息
@@ -43,7 +48,7 @@ export const ATTRIBUTE_LOCATIONS: Record<string, number> = {
  * @param layout 顶点缓冲布局信息（GPUVertexBufferLayout）  
  */
 export interface VertexAttributeEntry {
-  name: string;
+  name: vertexName;
   slot: number;
   shaderLocation: number;
   itemSize: number;
@@ -53,12 +58,12 @@ export interface VertexAttributeEntry {
 
 export class Geometry {
   private readonly device: GPUDevice;
-  private readonly attributes = new Map<string, VertexAttributeEntry>();
+  private readonly attributes = new Map<vertexName, VertexAttributeEntry>();
   private indexBuffer: IIndexBuffer | null = null;
   private cachedLayouts: GPUVertexBufferLayout[] = [];
   private isLayoutDirty = true;
 
-  // 保存cpu侧的顶点数据，通常用于存储外部加载的模型，用来计算包围盒
+  // 保存cpu侧的顶点数据，通常用于存储外部加载的模型顶点位置信息
   private positionData: Float32Array | null = null;
 
   // 局部包围盒
@@ -84,7 +89,7 @@ export class Geometry {
    * ```
    */
   setAttribute(
-    name: string,
+    name: vertexName,
     data: Float32Array,
     itemSize: number,
     customLocation?: number,
@@ -154,7 +159,7 @@ export class Geometry {
    * @param data - 新的属性数据
    * @throws {Error} 如果属性不存在或不是 VertexBuffer
    */
-  updateAttribute(name: string, data: Float32Array): void {
+  updateAttribute(name: vertexName, data: Float32Array): void {
     const entry = this.attributes.get(name);
     if (!entry) {
       throw new Error(`无法更新不存在的属性: ${name}`);
@@ -193,6 +198,7 @@ export class Geometry {
    */
   getVertexBufferLayouts(): GPUVertexBufferLayout[] {
     if (this.isLayoutDirty) {
+      //按slot排序
       const sorted = Array.from(this.attributes.values()).sort(
         (a, b) => a.slot - b.slot,
       );
