@@ -4,7 +4,7 @@ export class Node3D {
   public name: string = "";
   public visible: boolean = true; // 是否可见（用于剔除或调试）
 
-  // 局部变换属性
+  // 局部变换属性T平移，R旋转，S缩放
   public readonly position: Vec3 = vec3.fromValues(0, 0, 0);
   public readonly rotation: Vec3 = vec3.fromValues(0, 0, 0); // 欧拉角 (弧度: rx, ry, rz)
   public readonly scale: Vec3 = vec3.fromValues(1, 1, 1);
@@ -70,7 +70,7 @@ export class Node3D {
   }
 
   /**
-   * 便捷设置位置
+   * 设置位置
    */
   setPosition(x: number, y: number, z: number): this {
     vec3.set(x, y, z, this.position);
@@ -78,7 +78,7 @@ export class Node3D {
   }
 
   /**
-   * 便捷设置旋转（弧度）
+   * 设置旋转（弧度）
    */
   setRotation(x: number, y: number, z: number): this {
     vec3.set(x, y, z, this.rotation);
@@ -122,8 +122,6 @@ export class Node3D {
       this.updateLocalMatrix();
       this.worldDirty = true;
     }
-
-    // this.updateLocalMatrix();
 
     if (this.worldDirty) {
       if (this.parent) {

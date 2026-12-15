@@ -28,7 +28,7 @@ export class Box3 {
   }
 
   /**
-   * 判断是否已经设置了坐标值
+   * 判断是否已经设置了最大和最小坐标值
    * @returns
    */
   isEmpty(): boolean {
