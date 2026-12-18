@@ -85,7 +85,6 @@ export class GPUContext {
     ) {
       return;
     }
-
     this.canvas.width = clampedWidth;
     this.canvas.height = clampedHeight;
     this.recreateDepthTexture();

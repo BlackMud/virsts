@@ -33,12 +33,6 @@ ipcMain.handle("open-glb-dialog", async () => {
     fileName: path.basename(filePath),
     buffer: arrayBuffer,
   };
-
-  //   const nodeBuffer = await fs.readFile(filePath);
-  //   return {
-  //     fileName: path.basename(filePath),
-  //     data: new Uint8Array(nodeBuffer),
-  //   };
 });
 
 function createWindow(): void {

@@ -1,10 +1,12 @@
+// 统一共享频段 gorup(0) binding(0) uniformBuffer
+// 总共48个float32 大小192字节
 struct FrameUniforms {
-    viewProj: mat4x4<f32>, //视图投影矩阵
-    lightViewProj: mat4x4<f32>, //正交相机投影矩阵
-    cameraPosAndLightCount: vec4<f32>, //相机位置和点光源数量
-    dirLightDirAndIntensity: vec4<f32>, //平行光向量和强度
-    dirLightColorAndAmbient: vec4<f32>, //平行光颜色和环境光亮度
-    spotLightCountAndPad: vec4<f32>, //聚光灯数量
+    viewProj: mat4x4<f32>, //视图投影矩阵  16 
+    lightViewProj: mat4x4<f32>, //正交相机投影矩阵 16
+    cameraPosAndLightCount: vec4<f32>, //相机位置和点光源数量 4
+    dirLightDirAndIntensity: vec4<f32>, //平行光向量和强度 4
+    dirLightColorAndAmbient: vec4<f32>, //平行光颜色和环境光亮度 4
+    spotLightCountAndPad: vec4<f32>, //聚光灯数量 4
 }
 
 // 点光源
@@ -20,9 +22,9 @@ struct SpotLight {
     colorAndOuterCos: vec4<f32>, // rgb = 颜色, w = cos(outerAngle)
 }
 
-// 模型对象矩阵
+// 模型对象矩阵和实例颜色
 struct ObjectMatrices {
-    model: mat4x4<f32>, // 模型矩阵
+    model: mat4x4<f32>, // 模型矩阵 
     normalMatrix: mat4x4<f32>, //法线矩阵
     instanceColor: vec4<f32>, // 材质的baseColor
 }
@@ -63,6 +65,7 @@ struct VertexOutput {
     @location(0) worldPos: vec3<f32>,
     @location(1) worldNormal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @interpolate(flat)
     @location(3) instanceColor: vec4<f32>,
 }
 
@@ -72,14 +75,17 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
     let obj = objects[instanceIdx];
     let worldPosition = obj.model * vec4<f32>(in.position, 1.0);
     out.clipPos = frame.viewProj * worldPosition;
-    out.worldPos = worldPosition.xyz; // 变换后的世界顶点坐标
+    out.worldPos = worldPosition.xyz; // 世界顶点坐标
 
-    let nMat3 = mat3x3<f32>(
+    // 修正法线向量，将切线空间映射到世界空间。
+    // 法线向量只包含缩放和旋转信息，不包含平移，只需要3*3矩阵表示即可
+    // 因为在cpu端已经做过逆转置处理了，这里只需要将ubo中normalMatrix截取左上的3*3区域重新构建一下就行
+    let TBN = mat3x3<f32>(
             obj.normalMatrix[0].xyz,
             obj.normalMatrix[1].xyz,
             obj.normalMatrix[2].xyz,
         );
-    out.worldNormal = nMat3 * in.normal; //矩阵变换后的法线向量
+    out.worldNormal = TBN * in.normal; //修正还原后的法线向量，用于后续片元着色器中的光照计算
     out.uv = in.uv;
     out.instanceColor = obj.instanceColor;
     return out;
@@ -93,7 +99,7 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
     //透视除法映射到ndc，因为正交投影 w = 1，实际上lightClip就是ndc。
     let ndc = lightClip.xyz / lightClip.w;
 
-    let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5); // 计算阴影深度贴图的uv
 
     let bias = max(0.004 * (1.0 - dot(N, L)), 0.0008);
     let currentDepth = ndc.z - bias;
@@ -119,8 +125,8 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texColor = textureSample(baseMap, baseSampler, in.uv);
-    let albedo = texColor * mat.baseColor * in.instanceColor;
+    let texColor = textureSample(baseMap, baseSampler, in.uv); //获取贴图颜色
+    let albedo = texColor * mat.baseColor * in.instanceColor; //计算材质的基础底色
 
     //归一化法线向量
     let N = normalize(in.worldNormal);

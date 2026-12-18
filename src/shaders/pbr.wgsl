@@ -60,7 +60,7 @@ var baseMap: texture_2d<f32>;
 @group(1) @binding(3)
 var metallicRoughnessMap: texture_2d<f32>;
 @group(1) @binding(4)
-var normalMap: texture_2d<f32>;
+var normalMap: texture_2d<f32>; // 法线贴图
 @group(1) @binding(5)
 var emissiveMap: texture_2d<f32>;
 
@@ -78,6 +78,7 @@ struct VertexOutput {
     @location(0) worldPos: vec3<f32>,
     @location(1) worldNormal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @interpolate(flat)
     @location(3) instanceColor: vec4<f32>,
 }
 
@@ -104,6 +105,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
 
 // 免切线顶点属性的 Cotangent Frame TBN 法线扰动（支持所有模型）
 fn perturbNormal(N: vec3<f32>, worldPos: vec3<f32>, uv: vec2<f32>, normalScale: f32) -> vec3<f32> {
+    // 从法线贴图中采样并解码得到法线向量
     let mapN = textureSample(normalMap, baseSampler, uv).xyz * 2.0 - 1.0;
     let scaledN = normalize(vec3<f32>(mapN.xy * normalScale, mapN.z));
 
@@ -217,7 +219,7 @@ fn evaluatePBR(
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let baseSample = textureSample(baseMap, baseSampler, in.uv) * mat.baseColor * in.instanceColor;
-    let albedo = baseSample.rgb;
+    let albedo = baseSample.rgb; //基础底色
 
     // glTF 规范：G 通道为粗糙度，B 通道为金属度
     let mrSample = textureSample(metallicRoughnessMap, baseSampler, in.uv);

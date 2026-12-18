@@ -143,6 +143,23 @@ text
 
 /**
  * 定义一个正交投影相机类
+ *
+ * 正交相机视图变换公式:M_orth = S * T
+ *
+ * S = [  
+ *   2/(r-l), 0,      0,     0,  
+ *   0,     2/(t-b),  0,     0,  
+ *   0,       0,    2/(n-f), 0,  
+ *   0,       0,      0,     1,  
+ * ]
+ *
+ * T = [  
+ *   1,  0,  0,  -(r+l)/2,  
+ *   0,  1,  0,  -(t+b)/2,  
+ *   0,  0,  1,  -(n+f)/2,  
+ *   0,  0,  0,     1,  
+ * ]  
+ *
  */
 export class OrthographicCamera extends Node3D {
   public left: number;

@@ -62,6 +62,7 @@ struct VertexOutput {
     @location(0) worldPos: vec3<f32>,
     @location(1) worldNormal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @interpolate(flat)
     @location(3) instanceColor: vec4<f32>,
 }
 
@@ -78,7 +79,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
             obj.normalMatrix[1].xyz,
             obj.normalMatrix[2].xyz,
         );
-    out.worldNormal = nMat3 * in.normal;
+    out.worldNormal = nMat3 * in.normal; //顶点几何法线
     out.uv = in.uv;
     out.instanceColor = obj.instanceColor;
     return out;
@@ -151,6 +152,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     totalLight += calcBlinnPhong(N, V, dirL, dirRadiance, albedo.rgb, shininess, specStrength)
         * shadowFactor;
 
+    // 累加动态点光源
     let lightCount = u32(frame.cameraPosAndLightCount.w);
     for(var i = 0u; i < lightCount; i = i + 1u) {
         let light = pointLights[i];

@@ -17,16 +17,17 @@ export class ForwardRenderer {
   public readonly batcher: SceneBatcher;
   public readonly shadowManager: ShadowMapManager;
 
+  // 初始化一个平行光源
   public readonly directionalLight = new DirectionalLight(
-    new Array(0.5, 1.0, 0.6) as [number, number, number],
-    new Array(1.0, 0.98, 0.92) as [number, number, number],
+    [0.5, 1.0, 0.6],
+    [1.0, 0.98, 0.92],
     0.6,
   );
   public readonly pointLights: PointLight[] = [];
   public readonly spotLights: SpotLight[] = [];
   public ambientIntensity = 0.12;
   public skybox: Skybox | null = null;
-  public clearColor: GPUColorDict = { r: 0.08, g: 0.1, b: 0.14, a: 1.0 };
+  public clearColor: GPUColorDict = { r: 0.08, g: 0.1, b: 0.14, a: 1.0 }; //屏幕清屏色
 
   private readonly frameUBO: UniformBuffer;
   private readonly pointLightStorage: DynamicStorageBuffer;
@@ -147,22 +148,37 @@ export class ForwardRenderer {
     );
   }
 
-  // 兼容旧接口属性代理
+  /**
+   * 查看阴影是否开启阴影功能
+   */
   get enableShadows(): boolean {
     return this.shadowManager.enabled;
   }
+  /**
+   * 是否启用阴影功能(默认:true)
+   */
   set enableShadows(val: boolean) {
     this.shadowManager.enabled = val;
   }
+
+  /**
+   * 获取正交相机目标点
+   */
   get shadowCameraTarget(): Vec3 {
     return this.shadowManager.target;
   }
 
+  /**
+   * 添加点光源
+   */
   addPointLight(light: PointLight): this {
     this.pointLights.push(light);
     return this;
   }
 
+  /**
+   * 添加聚光灯
+   */
   addSpotLight(light: SpotLight): this {
     this.spotLights.push(light);
     return this;
@@ -266,6 +282,9 @@ export class ForwardRenderer {
     this.device.queue.submit([encoder.finish()]);
   }
 
+  /**
+   * 更新提交所有的光源到缓冲区
+   */
   private uploadLights(): void {
     this.pointLightStorage.resetFrame();
     for (const light of this.pointLights) {
@@ -359,6 +378,10 @@ export class ForwardRenderer {
     }
   }
 
+  /**
+   *
+   * 获取正交相机的管线布局，如果没有则创建
+   */
   private getOrCreatePipelineLayout(
     matLayout: GPUBindGroupLayout,
   ): GPUPipelineLayout {
