@@ -2,12 +2,7 @@ import { quat, mat4 } from "wgpu-matrix";
 import { Texture2D } from "../core/Texture";
 import { Node3D } from "../scene/Node3D";
 import { Geometry } from "../scene/Geometry";
-import {
-  BasicMaterial,
-  LambertMaterial,
-  Material,
-  PhongMaterial,
-} from "../scene/Material";
+import { BasicMaterial, Material, PBRMaterial } from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
 
 /** 标准的glb文件 物理二进制结构严格由以下 3 个部分 首尾相连组成（全部采用小端序 Little-Endian）：
@@ -51,6 +46,13 @@ export interface GLTFMaterialContext {
   map: Texture2D | null;
   metallic: number;
   roughness: number;
+  metallicRoughnessMap: Texture2D | null;
+  normalMap: Texture2D | null;
+  normalScale: number;
+  emissiveMap: Texture2D | null;
+  emissiveColor: [number, number, number];
+  occlusionMap: Texture2D | null;
+  occlusionStrength: number;
   unlit: boolean;
   doubleSided: boolean;
   transparent: boolean;
@@ -106,6 +108,7 @@ interface GLTFJson {
     emissiveFactor?: [number, number, number];
     emissiveTexture?: { index: number };
     normalTexture?: { index: number; scale?: number };
+    occlusionTexture?: { index: number; strength?: number };
     pbrMetallicRoughness?: {
       baseColorFactor?: [number, number, number, number];
       baseColorTexture?: { index: number };
@@ -247,32 +250,53 @@ export class GLTFLoader {
     bin: Uint8Array,
     materialFactory?: GLTFMaterialFactory,
   ): Promise<Node3D> {
-    // 1. 预解码所有内嵌纹理图片
-    const loadedTextures: Array<Texture2D | null> = [];
-    if (gltf.images) {
-      for (const imgDef of gltf.images) {
-        if (imgDef.bufferView !== undefined && gltf.bufferViews) {
-          const bv = gltf.bufferViews.at(imgDef.bufferView);
-          if (bv) {
-            const byteOffset = bv.byteOffset ?? 0;
-            const slice = bin.slice(byteOffset, byteOffset + bv.byteLength);
-            const blob = new Blob([slice], {
-              type: imgDef.mimeType ?? "image/png",
-            });
-            const bitmap = await createImageBitmap(blob);
-            const tex = Texture2D.fromImageBitmap(this.device, bitmap, {
-              generateMipmaps: true,
-            });
-            bitmap.close();
-            loadedTextures.push(tex);
-            continue;
-          }
-        }
-        loadedTextures.push(null);
-      }
-    }
+    // 1. 贴图按需解码：只有被材质实际引用的图片才会创建 GPU 纹理。
+    //    以 image 索引为粒度缓存，多个材质 / 贴图槽位引用同一张图片时共享同一个 Texture2D。
+    const textureCache = new Map<number, Texture2D | null>();
 
-    // 2. 构建材质列表
+    const getTexture = async (
+      textureIndex: number | undefined,
+    ): Promise<Texture2D | null> => {
+      if (textureIndex === undefined) return null;
+      const texDef = gltf.textures?.at(textureIndex);
+      const sourceIndex = texDef?.source;
+      if (sourceIndex === undefined) return null;
+
+      if (textureCache.has(sourceIndex)) {
+        return textureCache.get(sourceIndex) ?? null;
+      }
+
+      const imgDef = gltf.images?.at(sourceIndex);
+      if (!imgDef || imgDef.bufferView === undefined || !gltf.bufferViews) {
+        textureCache.set(sourceIndex, null);
+        return null;
+      }
+      const bv = gltf.bufferViews.at(imgDef.bufferView);
+      if (!bv) {
+        textureCache.set(sourceIndex, null);
+        return null;
+      }
+
+      const byteOffset = bv.byteOffset ?? 0;
+      const slice = bin.slice(byteOffset, byteOffset + bv.byteLength);
+      const blob = new Blob([slice], {
+        type: imgDef.mimeType ?? "image/png",
+      });
+      const bitmap = await createImageBitmap(blob);
+      let tex: Texture2D;
+      try {
+        tex = Texture2D.fromImageBitmap(this.device, bitmap, {
+          generateMipmaps: true,
+          label: `GLTF image ${sourceIndex}`,
+        });
+      } finally {
+        bitmap.close();
+      }
+      textureCache.set(sourceIndex, tex);
+      return tex;
+    };
+
+    // 2. 构建材质列表：完整读取 glTF 的 PBR 因子与贴图
     const loadedMaterials: Material[] = [];
     if (gltf.materials) {
       for (const matDef of gltf.materials) {
@@ -283,39 +307,49 @@ export class GLTFLoader {
         const roughness = pbr?.roughnessFactor ?? 1.0;
         const isUnlit = Boolean(matDef.extensions?.["KHR_materials_unlit"]);
 
-        let mapTex: Texture2D | null = null;
-        if (pbr?.baseColorTexture && gltf.textures) {
-          const texDef = gltf.textures.at(pbr.baseColorTexture.index);
-          if (texDef?.source !== undefined) {
-            mapTex = loadedTextures.at(texDef.source) ?? null;
-          }
-        }
+        const baseMap = await getTexture(pbr?.baseColorTexture?.index);
+
+        // Unlit 材质只使用基础色贴图，其余 PBR 贴图不加载，避免无谓的显存占用
+        const metallicRoughnessMap = isUnlit
+          ? null
+          : await getTexture(pbr?.metallicRoughnessTexture?.index);
+        const normalMap = isUnlit
+          ? null
+          : await getTexture(matDef.normalTexture?.index);
+        const emissiveMap = isUnlit
+          ? null
+          : await getTexture(matDef.emissiveTexture?.index);
+        const occlusionMap = isUnlit
+          ? null
+          : await getTexture(matDef.occlusionTexture?.index);
+
+        const emissiveFactor = matDef.emissiveFactor;
+        const emissiveColor: [number, number, number] = emissiveFactor
+          ? [emissiveFactor[0], emissiveFactor[1], emissiveFactor[2]]
+          : [0, 0, 0];
 
         const ctx: GLTFMaterialContext = {
           name: matDef.name ?? "GLTFMaterial",
           color: colorFactor,
-          map: mapTex,
+          map: baseMap,
           metallic,
           roughness,
+          metallicRoughnessMap,
+          normalMap,
+          normalScale: matDef.normalTexture?.scale ?? 1.0,
+          emissiveMap,
+          emissiveColor,
+          occlusionMap,
+          occlusionStrength: matDef.occlusionTexture?.strength ?? 1.0,
           unlit: isUnlit,
           doubleSided: Boolean(matDef.doubleSided),
           transparent: matDef.alphaMode === "BLEND",
         };
 
-        // 如果外部传了自定义工厂，优先用外部的；否则按模型属性自动挑选最佳材质！
+        // 如果外部传了自定义工厂，优先用外部的；否则使用内置 PBR 默认工厂
         const mat = materialFactory
           ? materialFactory(ctx)
           : this.createDefaultMaterial(ctx);
-
-        // 高光反射材质
-        // const mat = new PhongMaterial({
-        //   color: colorFactor,
-        //   map: mapTex,
-        //   shininess: 48,
-        //   specularStrength: 0.9,
-        //   cullMode: matDef.doubleSided ? "none" : "back",
-        //   transparent: matDef.alphaMode === "BLEND",
-        // });
 
         mat.name = ctx.name;
         loadedMaterials.push(mat);
@@ -325,7 +359,12 @@ export class GLTFLoader {
     const fallbackMatColor: [number, number, number, number] = [
       0.85, 0.85, 0.85, 1,
     ];
-    const defaultMaterial = new LambertMaterial({ color: fallbackMatColor });
+    // glTF 未指定材质的 primitive 使用中性、非金属的默认 PBR 外观
+    const defaultMaterial = new PBRMaterial({
+      color: fallbackMatColor,
+      metallic: 0.0,
+      roughness: 1.0,
+    });
 
     // 3. 构建网格列表
     const loadedMeshes: Array<
@@ -492,25 +531,23 @@ export class GLTFLoader {
       transparent: ctx.transparent,
     };
 
-    // 情况 1：模型声明了 Unlit 无光照 -> 自动用 BasicMaterial
+    // KHR_materials_unlit：无光照基础材质
     if (ctx.unlit) {
       return new BasicMaterial(commonOpts);
     }
 
-    // 情况 2：非金属且极其粗糙（如泥土、石块、布料） -> 自动用省算力的 LambertMaterial
-    if (ctx.metallic <= 0.05 && ctx.roughness >= 0.85) {
-      return new LambertMaterial(commonOpts);
-    }
-
-    // 情况 3：带有金属感或光滑表面 -> 自动用 PhongMaterial，并根据粗糙度自动换算高光锐利度
-    const smoothness = 1.0 - Math.max(0, Math.min(1, ctx.roughness));
-    const shininess = Math.max(8, Math.pow(smoothness, 2) * 128);
-    const specularStrength = 0.3 + ctx.metallic * 0.9;
-
-    return new PhongMaterial({
+    // 其余材质统一走 PBR：金属度 / 粗糙度因子 + 完整贴图集
+    return new PBRMaterial({
       ...commonOpts,
-      shininess,
-      specularStrength,
+      metallic: ctx.metallic,
+      roughness: ctx.roughness,
+      normalScale: ctx.normalScale,
+      emissiveColor: ctx.emissiveColor,
+      metallicRoughnessMap: ctx.metallicRoughnessMap,
+      normalMap: ctx.normalMap,
+      emissiveMap: ctx.emissiveMap,
+      occlusionMap: ctx.occlusionMap,
+      occlusionStrength: ctx.occlusionStrength,
     });
   }
 

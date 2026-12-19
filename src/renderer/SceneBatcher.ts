@@ -17,7 +17,6 @@ export interface RenderBatch {
 export class SceneBatcher {
   public readonly modelStorage: DynamicStorageBuffer;
   private readonly objectDataPack = new Float32Array(36); // 16 model + 16 normalMatrix + 4 baseColor
-  // private readonly tempNormalMat = mat4.create();
 
   public frustumCulling = true; //开启视锥体剔除功能
   public culledCount = 0; // 记录本帧被视锥体剔除的物体数量（方便性能调试）
@@ -29,6 +28,13 @@ export class SceneBatcher {
 
   //透明材质的mesh组
   private readonly transparentGroupMap = new Map<
+    Material,
+    Map<Geometry, Mesh[]>
+  >();
+
+  // 被主相机视锥剔除、但仍需要参与阴影贴图的不透明 mesh 分组
+  // （主相机看不到的遮挡物同样可能把影子投进画面，所以阴影 Pass 不能复用主相机的剔除结果）
+  private readonly shadowOnlyGroupMap = new Map<
     Material,
     Map<Geometry, Mesh[]>
   >();
@@ -103,17 +109,45 @@ export class SceneBatcher {
   }
 
   /**
-   * 按材质的透明类型进行mesh合批
-   * @param scene
-   * @param viewProjectionMatrix
-   * @returns
+   * 把 mesh 放入指定分组，复用同一个 (Material, Geometry) 分组与 mesh 数组池
+   */
+  private addMeshToGroup(
+    groupMap: Map<Material, Map<Geometry, Mesh[]>>,
+    mesh: Mesh,
+  ): void {
+    let geoMap = groupMap.get(mesh.material);
+    if (!geoMap) {
+      geoMap = new Map<Geometry, Mesh[]>();
+      groupMap.set(mesh.material, geoMap);
+    }
+
+    let meshList = geoMap.get(mesh.geometry);
+    if (!meshList) {
+      meshList = this.meshArrayPool.pop() ?? [];
+      geoMap.set(mesh.geometry, meshList);
+    }
+    meshList.push(mesh);
+  }
+
+  /**
+   * 按材质的透明类型进行 mesh 合批
+   *
+   * 主相机视锥剔除只影响主通道的 opaqueBatches / transparentBatches；
+   * 被剔除的不透明物体仍会进入 shadowBatches 参与阴影深度绘制。
+   *
+   * @param scene - 场景根节点
+   * @param viewProjectionMatrix - 主相机视图投影矩阵；不传则不做视锥剔除
+   * @param collectShadowCasters - 是否收集被主相机剔除的阴影投射者（阴影关闭时可传 false 省开销）
+   * @returns opaqueBatches / transparentBatches 供主通道使用，shadowBatches 供阴影 Pass 使用
    */
   prepareBatches(
     scene: Node3D,
     viewProjectionMatrix?: Mat4,
+    collectShadowCasters = true,
   ): {
     opaqueBatches: RenderBatch[];
     transparentBatches: RenderBatch[];
+    shadowBatches: RenderBatch[];
   } {
     // 初始剔除个数
     this.culledCount = 0;
@@ -134,36 +168,38 @@ export class SceneBatcher {
           );
           if (!this.frustum.intersectsBox(this.tempWorldBox)) {
             this.culledCount++;
+            // 不透明物体虽然不在主相机视野内，但仍可能把阴影投射到画面中：
+            // 单独收集它们，供阴影 Pass 使用（透明物体不投射阴影，直接跳过）。
+            if (collectShadowCasters && !node.material.transparent) {
+              this.addMeshToGroup(this.shadowOnlyGroupMap, node);
+            }
             return;
           }
         }
 
-        const targetGroup = node.material.transparent
-          ? this.transparentGroupMap
-          : this.opaqueGroupMap;
-
-        let geoMap = targetGroup.get(node.material);
-        if (!geoMap) {
-          geoMap = new Map<Geometry, Mesh[]>();
-          targetGroup.set(node.material, geoMap);
-        }
-
-        let meshList = geoMap.get(node.geometry);
-        if (!meshList) {
-          meshList = this.meshArrayPool.pop() ?? [];
-          geoMap.set(node.geometry, meshList);
-        }
-        meshList.push(node);
+        this.addMeshToGroup(
+          node.material.transparent
+            ? this.transparentGroupMap
+            : this.opaqueGroupMap,
+          node,
+        );
       }
     });
 
     this.modelStorage.resetFrame();
     const opaqueBatches = this.buildBatches(this.opaqueGroupMap);
     const transparentBatches = this.buildBatches(this.transparentGroupMap);
+    const shadowOnlyBatches = this.buildBatches(this.shadowOnlyGroupMap);
     this.modelStorage.upload();
 
+    // 阴影 Pass 需要绘制全部不透明物体：主相机可见的 opaqueBatches + 仅参与阴影的批次。
+    // buildBatches 已按顺序为所有物体分配连续的 modelStorage 槽位，因此这里直接拼接即可。
+    const shadowBatches = shadowOnlyBatches.length
+      ? opaqueBatches.concat(shadowOnlyBatches)
+      : opaqueBatches;
+
     // console.log(`meshCount:${opaqueBatches.length},instanceCount`);
-    return { opaqueBatches, transparentBatches };
+    return { opaqueBatches, transparentBatches, shadowBatches };
   }
 
   /**

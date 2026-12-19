@@ -12,7 +12,8 @@ const worker = new Worker(
   // new URL("./demo/geometyTest/onlyGeometry.work.ts", import.meta.url),
   // new URL("./demo/Node3dTest/onlyNode3D.worker.ts", import.meta.url),
   // new URL("./demo/sceneTest.worker.ts", import.meta.url),
-  new URL("./demo/gltTest/gltfTest.worker.ts", import.meta.url),
+  // new URL("./demo/gltTest/gltfTest.worker.ts", import.meta.url),
+  new URL("./demo/pbrTest/pbrTest.worker.ts", import.meta.url),
   {
     type: "module",
   },
@@ -88,7 +89,7 @@ function sendGLBToWorker(buffer: ArrayBuffer): void {
   worker.postMessage({ type: "load-glb-buffer", buffer }, [buffer]);
 }
 
-// 1. 右上角悬浮按钮：优先调用 Electron 原生对话框，网页端自动降级为文件选择器
+// 1. 右上角悬浮按钮：打开浏览器的 .glb 文件选择器
 const openBtn = document.createElement("button");
 openBtn.textContent = "📂 切换glb 模型";
 Object.assign(openBtn.style, {
@@ -106,21 +107,15 @@ Object.assign(openBtn.style, {
 });
 document.body.appendChild(openBtn);
 
-openBtn.addEventListener("click", async () => {
-  if (window.electronAPI) {
-    const res = await window.electronAPI.openGLBFile();
-    if (res) sendGLBToWorker(res.buffer);
-  } else {
-    // 网页端优雅降级
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".glb";
-    input.onchange = async () => {
-      const file = input.files?.item(0);
-      if (file) sendGLBToWorker(await file.arrayBuffer());
-    };
-    input.click();
-  }
+openBtn.addEventListener("click", () => {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".glb";
+  input.onchange = async () => {
+    const file = input.files?.item(0);
+    if (file) sendGLBToWorker(await file.arrayBuffer());
+  };
+  input.click();
 });
 
 // 2. 全窗口拖拽秒开（直接把桌面或文件夹里的 .glb 拖进窗口即可替换展示！）

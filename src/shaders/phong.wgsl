@@ -4,7 +4,7 @@ struct FrameUniforms {
     cameraPosAndLightCount: vec4<f32>,
     dirLightDirAndIntensity: vec4<f32>,
     dirLightColorAndAmbient: vec4<f32>,
-    spotLightCountAndPad: vec4<f32>, //聚光灯数量
+    spotLightCountAndFlags: vec4<f32>, // x = 聚光灯数量, y = 阴影开关 (1 开启 / 0 关闭), zw 保留
 }
 
 struct PointLight {
@@ -86,6 +86,10 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
 }
 
 fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
+    // 阴影开关关闭时直接返回 1.0（无阴影），不再采样上一帧遗留的阴影贴图
+    if (frame.spotLightCountAndFlags.y < 0.5) {
+        return 1.0;
+    }
     let lightClip = frame.lightViewProj * vec4<f32>(worldPos, 1.0);
     let ndc = lightClip.xyz / lightClip.w;
     let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -164,7 +168,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         totalLight += calcBlinnPhong(N, V, L, radiance, albedo.rgb, shininess, specStrength);
     }
     // 4. 动态多聚光灯（带漫反射 + 高光亮斑）累加
-    let spotCount = u32(frame.spotLightCountAndPad.x);
+    let spotCount = u32(frame.spotLightCountAndFlags.x);
     for(var i = 0u; i < spotCount; i = i + 1u) {
         let spot = spotLights[i];
         let lightVec = spot.posAndIntensity.xyz - in.worldPos;

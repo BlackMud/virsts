@@ -187,7 +187,10 @@ export class ForwardRenderer {
   render(scene: Node3D, camera: PerspectiveCamera): void {
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
-    this.shadowManager.update(this.directionalLight);
+    // 阴影已关闭时不再更新阴影相机与上传 lightViewProj
+    if (this.shadowManager.enabled) {
+      this.shadowManager.update(this.directionalLight);
+    }
 
     // 1. 上传动态点光源与聚光灯数组
     this.uploadLights();
@@ -222,14 +225,21 @@ export class ForwardRenderer {
       ],
       40,
     );
-    this.frameUBO.set([this.spotLights.length, 0, 0, 0], 44);
+    // x = 聚光灯数量，y = 阴影开关（1 开启 / 0 关闭）。
+    // 着色器据此在关闭阴影时直接返回无阴影，避免主通道仍采样上一帧遗留的阴影贴图。
+    this.frameUBO.set(
+      [this.spotLights.length, this.shadowManager.enabled ? 1 : 0, 0, 0],
+      44,
+    );
     this.frameUBO.upload();
 
     // 3. 收集并上传合批物体变换矩阵
-    const { opaqueBatches, transparentBatches } = this.batcher.prepareBatches(
-      scene,
-      camera.viewProjectionMatrix,
-    );
+    const { opaqueBatches, transparentBatches, shadowBatches } =
+      this.batcher.prepareBatches(
+        scene,
+        camera.viewProjectionMatrix,
+        this.shadowManager.enabled,
+      );
 
     const encoder = this.device.createCommandEncoder();
 
@@ -237,7 +247,7 @@ export class ForwardRenderer {
     this.shadowManager.renderPass(
       encoder,
       this.batcher.modelStorage,
-      opaqueBatches,
+      shadowBatches,
     );
 
     // Pass 2: 主渲染通道

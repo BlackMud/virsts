@@ -29,6 +29,33 @@ export class GPUBufferWrapper implements IGPUBuffer {
   }
 
   write(data: TypedArray, byteOffset = 0): void {
+    // WebGPU 要求 writeBuffer 的 bufferOffset 为 4 的倍数，且写入内容长度为 4 的倍数
+    if (byteOffset < 0 || byteOffset % 4 !== 0) {
+      throw new RangeError(
+        `writeBuffer 的 bufferOffset 必须是非负的 4 的倍数，当前为: ${byteOffset}`,
+      );
+    }
+    if (byteOffset + data.byteLength > this.byteLength) {
+      throw new RangeError(
+        `writeBuffer 越界: offset ${byteOffset} + size ${data.byteLength} > buffer ${this.byteLength}`,
+      );
+    }
+
+    // 典型场景：Uint16Array 索引数量为奇数（如 3 个索引 = 6 字节）时不满足 4 字节对齐。
+    // 此时复制到临时缓冲并补齐尾部 0；GPUBuffer 容量已在构造时向上对齐到 4 字节，可安全多写这些填充字节。
+    if (data.byteOffset % 4 !== 0 || data.byteLength % 4 !== 0) {
+      const padded = new Uint8Array(Math.ceil(data.byteLength / 4) * 4);
+      padded.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      this.device.queue.writeBuffer(
+        this.buffer,
+        byteOffset,
+        padded.buffer,
+        0,
+        padded.byteLength,
+      );
+      return;
+    }
+
     this.device.queue.writeBuffer(
       this.buffer,
       byteOffset,

@@ -2,14 +2,28 @@
 
 一个基于现代 WebGPU 与 TypeScript 从零构建的轻量化、高性能 3D 渲染引擎。项目采用**“底层硬件抽象 -> 中层场景图 -> 上层渲染调度”**的三层解耦架构，全核心代码实现 **100% 零 DOM 依赖**，原生支持基于 `OffscreenCanvas` 的 Web Worker 离屏多线程渲染。
 
+## 🚀 快速开始（浏览器）
+
+项目已移除 Electron 桌面端，使用 Vite 直接在浏览器中运行：
+
+```bash
+npm install
+npm run dev
+# 打开终端提示的地址，默认 http://localhost:5173
+```
+
+- `npm run build`：执行 `tsc && vite build`，静态产物输出到 `dist/`
+- `npm run preview`：本地预览构建产物
+- 交互：左键拖拽旋转、右键拖拽平移、滚轮缩放；右上角按钮或直接拖入 `.glb` 可热替换模型
+
 ---
 
 ## 🏗️ 整体架构概览
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│ 桌面与交互接入层 (electron/ & src/controls/)                                │
-│  - Electron 桌面端：独显强制唤醒、原生文件对话框 IPC 与全窗口拖拽 .glb 秒开   │
+│ 浏览器交互接入层 (src/controls/ & src/main.ts)                              │
+│  - 浏览器入口：文件选择 / 全窗口拖拽 .glb，Transferable 零拷贝热替换         │
 │  - OrbitControls：零 DOM 球坐标轨道控制、阻尼惯性、缩放与屏幕空间平移       │
 ├────────────────────────────────────────────────────────────────────────────┤
 │ 第 3 层：模块化前向渲染调度层 (src/renderer/)                               │
@@ -59,7 +73,7 @@
 │      - [32..35] cameraPos (xyz) + pointLightCount (w)                        │
 │      - [36..39] dirLightDirection (xyz) + dirLightIntensity (w)              │
 │      - [40..43] dirLightColor (rgb) + ambientIntensity (w)                   │
-│      - [44..47] spotLightCount (x) + 12B 对齐保留位 (yzw)                    │
+│      - [44..47] spotLightCount (x) + shadowEnabled (y) + 保留 (zw)           │
 │  • @binding(1) DynamicStorageBuffer (32 Bytes / 盏): 动态多点光源数组         │
 │      - [0..3]   pos (xyz) + intensity (w)                                    │
 │      - [4..7]   color (rgb) + pad (w)                                        │
@@ -172,21 +186,23 @@
   - 实现轴对齐包围盒 `Box3`，支持计算多层级模型的精确几何中心与三轴跨度，并提供 `fitModelToSize` 一键居中并归一化缩放外部模型。
 - **面向对象材质体系与独立 WGSL 着色器 (`Material.ts` & `src/shaders/*.wgsl`)**：
   - 采用模板方法模式抽象出 `Material` 基类，统一封装颜色、贴图、UBO/BindGroup 缓存与资源销毁；着色器全部抽离为独立原生 `.wgsl` 文件并通过 Vite `?raw` 静态导入（零 `#include` 预处理，VS Code 原生零红线提示）。
-  - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（Cook-Torrance 微表面物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、**基于天空盒 Mipmap 的 IBL 真实环境漫反射与镜面反射**以及 ACES Filmic 色调映射）。
+  - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（Cook-Torrance 微表面物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、遮蔽贴图 `occlusionMap`、**基于天空盒 Mipmap 的 IBL 真实环境漫反射与镜面反射**以及 ACES Filmic 色调映射）。
   - 全面接入**法线逆转置矩阵 (`NormalMatrix`)** 与统一控制流 **3×3 PCF 软阴影采样 (`calcShadow`)**。
 - **360° 立方体天空盒 (`Skybox.ts` & `src/shaders/skybox.wgsl`)**：
   - 采用零 `VertexBuffer` 全屏大三角形 + 剥离平移的逆视图投影矩阵，输出深度 `1.0` 配合 `less-equal` 深度测试实现 Early-Z 零算力浪费渲染；支持 6 图加载与带多级模糊 Mipmap 的程序化大气生成。
 - **多类型光源与模型加载 (`Light.ts` & `GLTFLoader.ts`)**：
   - 支持 `DirectionalLight`（平行光）、`PointLight`（点光源）与 `SpotLight`（内外张角聚光灯）。
-  - 零依赖解析 `.glb` 二进制文件，还原节点树、几何体及完整 PBR 贴图集。
+  - 零依赖解析 `.glb` 二进制文件，还原节点树、几何体及完整 PBR 贴图集（`baseColor` / `metallicRoughness` / `normal` / `emissive` / `occlusion` 五类贴图与 `metallic` / `roughness` / `normalScale` / `emissiveFactor` / `occlusionStrength` 因子）；非 Unlit 材质默认由 `PBRMaterial` 渲染，贴图仅在被材质引用时按需解码上传。
 
-### 3. 第三层：模块化前向渲染调度、交互与桌面端 (`src/renderer/`, `src/controls/`, `electron/`)
+### 3. 第三层：模块化前向渲染调度与交互 (`src/renderer/`, `src/controls/`)
 - **三模块解耦渲染管线 (`src/renderer/`)**：
   - **`SceneBatcher.ts`**：集成 **Arvo 18 次乘法快速世界包围盒变换**与主相机 **视锥体剔除（自动统计 `culledCount`）**；按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing）；基于 `worldMatrixVersion` 缓存逆转置法线矩阵，静止物体彻底跳过 `mat4.invert` 求逆运算。
   - **`ShadowMapManager.ts`**：独立管理平行光阴影正交相机追踪（`target`）、`2048×2048` `depth32float` 深度纹理、硬件比较采样器与正面剔除（`cullMode: "front"`）`ShadowPass` 录制。
   - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass -> 不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批`。
-- **轨道相机控制器与 Electron 桌面查看器 (`OrbitControls.ts`, `electron/`)**：
-  - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；Electron 主进程强制唤醒独显，支持原生文件对话框与拖拽 `.glb` 零拷贝 `Transferable` 热替换与安全显存回收。
+- **轨道相机控制器与浏览器文件接入 (`OrbitControls.ts`, `src/main.ts`)**：
+  - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；浏览器端支持文件选择与全窗口拖拽 `.glb`，通过 `Transferable` 零拷贝移交 Worker 热替换并安全回收旧显存。
+- **PBR 贴图接入验证 Demo (`src/demo/pbrTest/pbrTest.worker.ts`)**：
+  - 默认 PBR 工厂加载 `DamagedHelmet.glb`（五类贴图全部生效），并展示一排不同金属度 / 粗糙度的 PBR 对照球；`src/main.ts` 当前入口指向该 Demo。
 
 ---
 
@@ -201,4 +217,3 @@
 
 ### 阶段三：GPU 通用计算与特效
 - [ ] **GPU 计算着色器 (`Compute Shader`) 粒子系统**：利用可读写 `DynamicStorageBuffer` 编写 `@compute` 计算管线，实现零 CPU 干预的万级物理粒子特效。
-

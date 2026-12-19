@@ -313,17 +313,30 @@ export interface PBRMaterialOptions extends BaseMaterialOptions {
    * - 比如战损头盔的眼部和两侧能量条在贴图上是亮橙色，渲染时只有这些灯条区域会自己亮起来，即使关掉场景里所有灯光也能在黑暗中清晰发光。
    */
   emissiveMap?: Texture2D | null;
+
+  /**
+   * 环境遮蔽贴图（glTF occlusionTexture）
+   * 使用 R 通道：1 表示无遮蔽，0 表示完全遮蔽，只影响环境光 / IBL，不影响直接光。
+   */
+  occlusionMap?: Texture2D | null;
+
+  /**
+   * 遮蔽强度：finalAO = mix(1.0, occlusionSample.r, occlusionStrength)
+   */
+  occlusionStrength?: number;
 }
 
 export class PBRMaterial extends Material {
   public metallic: number;
   public roughness: number;
   public normalScale: number;
+  public occlusionStrength: number;
   public emissiveColor: [number, number, number];
 
   private metallicRoughnessMap: Texture2D | null;
   private normalMap: Texture2D | null;
   private emissiveMap: Texture2D | null;
+  private occlusionMap: Texture2D | null;
 
   private fallbackWhiteTex: Texture2D | null = null;
   private fallbackFlatNormalTex: Texture2D | null = null;
@@ -337,6 +350,7 @@ export class PBRMaterial extends Material {
     this.metallic = options.metallic ?? 1.0;
     this.roughness = options.roughness ?? 1.0;
     this.normalScale = options.normalScale ?? 1.0;
+    this.occlusionStrength = options.occlusionStrength ?? 1.0;
     this.emissiveColor = options.emissiveColor
       ? [...options.emissiveColor]
       : [0, 0, 0];
@@ -344,6 +358,7 @@ export class PBRMaterial extends Material {
     this.metallicRoughnessMap = options.metallicRoughnessMap ?? null;
     this.normalMap = options.normalMap ?? null;
     this.emissiveMap = options.emissiveMap ?? null;
+    this.occlusionMap = options.occlusionMap ?? null;
   }
 
   getShaderCode(): string {
@@ -355,7 +370,10 @@ export class PBRMaterial extends Material {
   }
 
   protected override writeExtraUniforms(ubo: UniformBuffer): void {
-    ubo.set([this.metallic, this.roughness, this.normalScale, 1.0], 4);
+    ubo.set(
+      [this.metallic, this.roughness, this.normalScale, this.occlusionStrength],
+      4,
+    );
     ubo.set(
       [this.emissiveColor[0], this.emissiveColor[1], this.emissiveColor[2], 0],
       8,
@@ -378,6 +396,7 @@ export class PBRMaterial extends Material {
           { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // metallicRoughnessMap
           { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // normalMap
           { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // emissiveMap
+          { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // occlusionMap
         ],
       });
       PBRMaterial.pbrLayoutCache.set(device, layout);
@@ -417,6 +436,7 @@ export class PBRMaterial extends Material {
       const activeMR = this.metallicRoughnessMap ?? this.fallbackWhiteTex;
       const activeNormal = this.normalMap ?? this.fallbackFlatNormalTex;
       const activeEmissive = this.emissiveMap ?? this.fallbackWhiteTex;
+      const activeOcclusion = this.occlusionMap ?? this.fallbackWhiteTex;
 
       this.pbrBindGroup = device.createBindGroup({
         label: "PBRMaterial bindGroup",
@@ -428,6 +448,7 @@ export class PBRMaterial extends Material {
           { binding: 3, resource: activeMR.view },
           { binding: 4, resource: activeNormal.view },
           { binding: 5, resource: activeEmissive.view },
+          { binding: 6, resource: activeOcclusion.view },
         ],
       });
 

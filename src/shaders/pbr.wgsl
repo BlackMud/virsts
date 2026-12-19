@@ -4,7 +4,7 @@ struct FrameUniforms {
     cameraPosAndLightCount: vec4<f32>,
     dirLightDirAndIntensity: vec4<f32>, //平行光强度
     dirLightColorAndAmbient: vec4<f32>, //环境光
-    spotLightCountAndPad: vec4<f32>, //聚光灯数量
+    spotLightCountAndFlags: vec4<f32>, // x = 聚光灯数量, y = 阴影开关 (1 开启 / 0 关闭), zw 保留
 }
 
 // 点光源
@@ -63,6 +63,8 @@ var metallicRoughnessMap: texture_2d<f32>;
 var normalMap: texture_2d<f32>; // 法线贴图
 @group(1) @binding(5)
 var emissiveMap: texture_2d<f32>;
+@group(1) @binding(6)
+var occlusionMap: texture_2d<f32>;
 
 @group(2) @binding(0)
 var<storage, read> objects: array<ObjectMatrices>;
@@ -133,6 +135,10 @@ fn perturbNormal(N: vec3<f32>, worldPos: vec3<f32>, uv: vec2<f32>, normalScale: 
 }
 
 fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
+    // 阴影开关关闭时直接返回 1.0（无阴影），不再采样上一帧遗留的阴影贴图
+    if (frame.spotLightCountAndFlags.y < 0.5) {
+        return 1.0;
+    }
     let lightClip = frame.lightViewProj * vec4<f32>(worldPos, 1.0);
     let ndc = lightClip.xyz / lightClip.w;
     let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -241,6 +247,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // let ambientSpecular = F_ambient * (1.0 - roughness * 0.7) * ambientIntensity * 1.5;
     // var Lo = ambientDiffuse + ambientSpecular;
 
+    // 环境遮蔽：R 通道为遮蔽值，1 表示无遮蔽；只作用于环境光 / IBL，不影响直接光
+    let occlusion = mix(
+        1.0,
+        textureSample(occlusionMap, baseSampler, in.uv).r,
+        mat.pbrFactors.w,
+    );
+
     // 1. 基于立方体天空盒的 IBL 环境光照（漫反射采最高模糊层，镜面反射按 roughness 采样对应 Mipmap！）
     let NdotV = max(dot(N, V), 0.0);
     let F_ibl = F0
@@ -262,7 +275,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // 乘以环境光总调节系数（默认建议设为 0.8 ~ 1.0 以展现完整天空反射）
     let envStrength = max(frame.dirLightColorAndAmbient.w * 4.0, 0.35);
-    var Lo = (diffuseIBL + specularIBL) * envStrength;
+    var Lo = (diffuseIBL + specularIBL) * envStrength * occlusion;
 
     // 2. 平行光贡献（带 3x3 PCF 实时阴影）
     let dirL = normalize(frame.dirLightDirAndIntensity.xyz);
@@ -283,7 +296,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // 3.5 动态多聚光灯（手电筒/探照灯光锥）循环贡献
-    let spotCount = u32(frame.spotLightCountAndPad.x);
+    let spotCount = u32(frame.spotLightCountAndFlags.x);
     for(var i = 0u; i < spotCount; i = i + 1u) {
         let spot = spotLights[i];
         let lightVec = spot.posAndIntensity.xyz - in.worldPos;

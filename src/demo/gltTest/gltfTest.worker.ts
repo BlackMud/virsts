@@ -80,6 +80,7 @@ async function initGLTFScene(
   renderer.directionalLight.setDirection(0.8, 1.0, 0.5);
   renderer.directionalLight.intensity = 0.2;
   renderer.ambientIntensity = 0.04;
+  renderer.enableShadows = false;
 
   activeScene = new Node3D();
 
@@ -183,7 +184,6 @@ async function initGLTFScene(
 
     // 模型缓慢左右展示旋转
     // currentModelRoot!.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
-
     // 1. 计算当前时刻在 0 ~ 5 米之间的往返距离（两头带自然加减速）
     // const progress = (1 - Math.cos(t * 1.2)) * 0.5; // 0 -> 1 -> 0 循环
     // const currentDist = progress * maxDistance;

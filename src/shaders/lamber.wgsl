@@ -6,7 +6,7 @@ struct FrameUniforms {
     cameraPosAndLightCount: vec4<f32>, //相机位置和点光源数量 4
     dirLightDirAndIntensity: vec4<f32>, //平行光向量和强度 4
     dirLightColorAndAmbient: vec4<f32>, //平行光颜色和环境光亮度 4
-    spotLightCountAndPad: vec4<f32>, //聚光灯数量 4
+    spotLightCountAndFlags: vec4<f32>, // x = 聚光灯数量, y = 阴影开关 (1 开启 / 0 关闭), zw 保留
 }
 
 // 点光源
@@ -93,6 +93,10 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
 
 // 计算阴影影响因子
 fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
+    // 阴影开关关闭时直接返回 1.0（无阴影），不再采样上一帧遗留的阴影贴图
+    if (frame.spotLightCountAndFlags.y < 0.5) {
+        return 1.0;
+    }
     // 通过光源视图投影矩阵将坐标位置映射到的光源的裁剪空间
     let lightClip = frame.lightViewProj * vec4<f32>(worldPos, 1.0);
 
@@ -155,7 +159,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // 4. 动态多聚光灯漫反射累加
-    let spotCount = u32(frame.spotLightCountAndPad.x);
+    let spotCount = u32(frame.spotLightCountAndFlags.x);
     for(var i = 0u; i < spotCount; i = i + 1u) {
         let spot = spotLights[i];
         let lightVec = spot.posAndIntensity.xyz - in.worldPos;
