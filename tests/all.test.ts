@@ -1,0 +1,10 @@
+import "./helpers/fake-gpu.ts";
+import "./geometry.test.ts";
+import "./buffers.test.ts";
+import "./scene-graph.test.ts";
+import "./camera-controls.test.ts";
+import "./gpu-context.test.ts";
+import "./material.test.ts";
+import "./gltf-texture-ownership.test.ts";
+import "./gltf-loader.test.ts";
+import "./frustum.test.ts";

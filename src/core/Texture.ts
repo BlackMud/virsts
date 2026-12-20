@@ -26,6 +26,7 @@ export class Texture2D {
   public readonly width: number;
   public readonly height: number;
   public readonly mipLevelCount: number;
+  private destroyed = false;
 
   private constructor(
     texture: GPUTexture,
@@ -170,6 +171,8 @@ export class Texture2D {
   }
 
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.texture.destroy();
   }
 }

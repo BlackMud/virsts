@@ -54,6 +54,10 @@ function releaseSharedFallbackPack(pack: SharedMaterialFallbackPack): void {
   }
 }
 
+// 材质接管的贴图引用计数：GLTFLoader 创建的 Texture2D 可被多个材质共享，
+// 只有最后一个接管它的材质 destroy 时才真正释放 GPU 纹理。
+const adoptedTextureRefCounts = new WeakMap<Texture2D, number>();
+
 //  @group(1) ：【材质资源频段】— 仅在切换不同材质实例时重新绑定（支持状态去重）
 // │  ▶ 标准材质布局 (Basic / Lambert / Phong):
 // │    • @binding(0) UniformBuffer (32B 或 48B): baseColor + specularParams + alphaParams
@@ -102,6 +106,7 @@ export abstract class Material {
   private _alphaCutoff = 0;
   protected map: Texture2D | null;
   private fallbackPack: SharedMaterialFallbackPack | null = null;
+  private ownedTextures: Set<Texture2D> | null = null;
 
   protected uniformBuffer: UniformBuffer | null = null;
   private bindGroup: GPUBindGroup | null = null;
@@ -189,6 +194,40 @@ export abstract class Material {
       this.fallbackPack = acquireSharedFallbackPack(device);
     }
     return this.fallbackPack;
+  }
+
+  /**
+   * 接管一组贴图的所有权（共享引用计数）。材质 destroy() 时释放这些引用，
+   * 最后一个释放的材质会销毁对应 Texture2D。用于 GLTFLoader 创建的贴图等
+   * 由材质生命周期管理的资源；外部共享纹理不要随意交给材质接管。
+   */
+  public adoptTextures(
+    textures: Iterable<Texture2D | null | undefined>,
+  ): this {
+    if (!this.ownedTextures) this.ownedTextures = new Set();
+    for (const texture of textures) {
+      if (!texture || this.ownedTextures.has(texture)) continue;
+      this.ownedTextures.add(texture);
+      adoptedTextureRefCounts.set(
+        texture,
+        (adoptedTextureRefCounts.get(texture) ?? 0) + 1,
+      );
+    }
+    return this;
+  }
+
+  private releaseOwnedTextures(): void {
+    if (!this.ownedTextures) return;
+    for (const texture of this.ownedTextures) {
+      const next = (adoptedTextureRefCounts.get(texture) ?? 1) - 1;
+      if (next <= 0) {
+        adoptedTextureRefCounts.delete(texture);
+        texture.destroy();
+      } else {
+        adoptedTextureRefCounts.set(texture, next);
+      }
+    }
+    this.ownedTextures.clear();
   }
 
   /**
@@ -281,6 +320,7 @@ export abstract class Material {
     this.uniformBuffer?.destroy();
     this.uniformBuffer = null;
     this.bindGroup = null;
+    this.releaseOwnedTextures();
     if (this.fallbackPack) {
       releaseSharedFallbackPack(this.fallbackPack);
       this.fallbackPack = null;

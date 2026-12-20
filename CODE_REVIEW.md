@@ -7,7 +7,7 @@
 > **验证方式**：逐文件静态审查 + `tsc --noEmit` 通过（exit 0）+ Python 解析 GLB 的 JSON 块  
 > **局限**：没有在真实浏览器 / GPU 上运行复现。文中「运行时失败」类结论是按 WebGPU 规范与代码路径推导的，全部需要在真机上按文末清单复测。
 >
-> **修复进度**：H1–H7 全部高优先级项已完成；中优先级 M1（glTF `node.matrix` 旋转分解）、M2（accessor `componentType` / `normalized` / `sparse`）、M3（管线缓存键轻量化 + 渲染侧管线变体缓存）、M4（动态缓冲差异脏区间上传）、M5（透明实例按相机深度排序）、M6（PBR 每张贴图独立 sampler）、M7（线性颜色管线：sRGB 输入解码 + 统一 tone mapping / sRGB 输出编码）、M8（Node3D 层级不变量：防成环 / 脏父链自动结算 / dispose 解除父子关系）、M9（layout 纳入 PipelineCache key）、M10（阴影自动拟合 / texelSize 与 bias 入 UBO / `ndc.z < 0` 越界）、M11（静态阴影缓存 + caster 签名）、M12（资源生命周期：renderer fallback 环境纹理 / 共享材质兜底纹理 / GLTF 可达资源过滤 / Skybox.fromUrls 失败清理）、M13（GLTFLoader 并发解码、image.uri、sampler、alphaMode MASK、失败清理、GLB chunk 边界校验与 KHR_materials_emissive_strength）、M14（OrbitControls 帧率无关阻尼 / 收敛跳过相机写入 / 初始 lookAt target 同步 / Camera eye 缓存与稳态 view/VP 缓存）、M15（Box3.setFromObject 默认 8 角点快速 AABB + precise 逐顶点回退；Geometry.boundingBox 标量扫描）、M17（Geometry / VertexBuffer / 动态缓冲输入校验、setIndex 索引范围、GPUContext device.lost / 带标签错误通知）已修复；测试中还附带修复了 Skybox 之后透明批次未恢复 frameBindGroup 的校验错误；Electron 桌面端已按用户要求移除；**M16 已按用户要求整体忽略**（不处理 `ShaderPreprocessor` / WGSL 重复结构提取）；其余条目仍为审查时状态。
+> **修复进度**：H1–H7 全部高优先级项已完成；中优先级 M1（glTF `node.matrix` 旋转分解）、M2（accessor `componentType` / `normalized` / `sparse`）、M3（管线缓存键轻量化 + 渲染侧管线变体缓存）、M4（动态缓冲差异脏区间上传）、M5（透明实例按相机深度排序）、M6（PBR 每张贴图独立 sampler）、M7（线性颜色管线：sRGB 输入解码 + 统一 tone mapping / sRGB 输出编码）、M8（Node3D 层级不变量：防成环 / 脏父链自动结算 / dispose 解除父子关系）、M9（layout 纳入 PipelineCache key）、M10（阴影自动拟合 / texelSize 与 bias 入 UBO / `ndc.z < 0` 越界）、M11（静态阴影缓存 + caster 签名）、M12（资源生命周期：renderer fallback 环境纹理 / 共享材质兜底纹理 / GLTF 可达资源过滤 / Skybox.fromUrls 失败清理）、M13（GLTFLoader 并发解码、image.uri、sampler、alphaMode MASK、失败清理、GLB chunk 边界校验与 KHR_materials_emissive_strength）、M14（OrbitControls 帧率无关阻尼 / 收敛跳过相机写入 / 初始 lookAt target 同步 / Camera eye 缓存与稳态 view/VP 缓存）、M15（Box3.setFromObject 默认 8 角点快速 AABB + precise 逐顶点回退；Geometry.boundingBox 标量扫描）、M17（Geometry / VertexBuffer / 动态缓冲输入校验、setIndex 索引范围、GPUContext device.lost / 带标签错误通知）已修复；后续补充完成 GLTF 贴图所有权引用计数释放（`Material.adoptTextures`）与 L7 Node 自动化测试套件（`tests/`，`npm test`）；测试中还附带修复了 Skybox 之后透明批次未恢复 frameBindGroup 的校验错误；Electron 桌面端已按用户要求移除；**M16 已按用户要求整体忽略**（不处理 `ShaderPreprocessor` / WGSL 重复结构提取）；其余条目仍为审查时状态。
 
 ---
 
@@ -360,6 +360,8 @@ updateAttribute(name, data): this {
 
 ### M12　资源生命周期遗漏
 
+> **补充修复（2026-12-20）**：解决 GLTF 成功加载后贴图随场景销毁的遗留泄漏。`Material.adoptTextures()` 用模块级 `WeakMap<Texture2D, refCount>` 接管 GLTFLoader 创建的贴图；`GLTFLoader` 对每个创建出的材质调用 `adoptTextures([baseMap, metallicRoughnessMap, normalMap, emissiveMap, occlusionMap])`。多材质共享同一 `Texture2D` 时按引用计数，只有最后一个材质 `destroy()` 才释放；`Mesh.destroySelf -> Material.destroy` 的既有场景 dispose 流程自动生效。`Texture2D.destroy()` 改为幂等，避免失败清理等路径重复 destroy。新增 `tests/gltf-texture-ownership.test.ts` 回归（Material 级共享引用计数、GLTF 两材质共享贴图在 `root.dispose()` 后仅销毁一次、失败清理仍只销毁一次）。
+
 > **修复状态（2026-12-20）**：已修复。`ForwardRenderer.destroy()` 现在销毁 `fallbackEnvTexture`（1×1×6）。材质兜底纹理改为按 `GPUDevice` 共享：模块内 `WeakMap` + 引用计数，首个真正需要 fallback 的材质获取共享 `{white, flatNormal}`，所有标准材质与无贴图 PBR 共用同两份 1×1 纹理；PBR 五张贴图全部提供时不创建任何 fallback；`Material.destroy()` 只释放自己的引用，最后一个引用释放时才销毁共享纹理并清除 `WeakMap` 项，重复 destroy 安全，之后新材质可重新获取。`GLTFLoader.buildScene` 先遍历当前 `scene` 的节点图得到可达 mesh / material 集合，只构建可达 mesh、只为可达 material 解码贴图与创建材质（不可达资源不再创建 GPU 对象）。`Skybox.fromUrls` 改为逐张检查 `res.ok`，fetch / createImageBitmap / copyExternalImageToTexture / Skybox 构造任意一步失败都会在 `finally` 关闭已创建的 bitmap，复制/构造异常时还会销毁已创建的 cube texture；成功路径同样在 finally 关闭全部 bitmap。验证：假 device 单元测试 23 项全过——5 个材质（3 标准 + 2 PBR）只建 2 张共享 fallback、绑定组引用同一纹理、destroy 一个不影响其他引用、最后一个释放各销毁一次、重复 destroy 安全、重新获取有效；全贴图 PBR / 带图标准材质建 0 张 fallback；GLTF 仅解码可达 material 的 1 张图片且只构建可达 mesh（3 个顶点缓冲）、不可达材质/网格不创建资源；Skybox HTTP 失败关闭已有 bitmap、后续 decode 失败关闭前序 bitmap、copy 第 3 层失败关闭全部 6 个 bitmap 并销毁 cube texture、成功关闭全部 6 个并只创建 1 张 texture。真实 WebGPU 4 项全过：5 个无贴图材质共享 fallback 渲染两帧、`renderer.destroy()`（含 fallbackEnvTexture / skybox / shadow 资源）均无 validation / uncaptured error。
 
 - `ForwardRenderers.ts:66-89` 创建的 `fallbackEnvTexture` 在 `destroy()`（`:454-461`）里**没有 destroy**，释放渲染器后 1×1×6 的纹理仍在。
@@ -377,12 +379,14 @@ updateAttribute(name, data): this {
 
 ### M14　OrbitControls / Camera 每帧路径与初始目标
 
+> **后续修复（2026-12-20）**：`OrbitControls.onPan` 不再读取上一帧 `camera.viewMatrix`，改为从当前实际球坐标 `yaw/pitch` 推导 right/up（基向量与 lookAt 的 viewMatrix 同源）：`right=(cos yaw, 0, -sin yaw)`、`up=(-sin yaw·sin pitch, cos pitch, -cos yaw·sin pitch)`，消除 `controls.update` 后同帧旋转再 pan 使用旧方向的问题。`tests/camera-controls.test.ts` 新增回归：先让 `camera.viewMatrix` 保持旧朝向，再调用 `onPan` 并通过公开 `target` 验证平移方向与当前朝向一致且不同于旧 viewMatrix 推导结果（29 项全过）；`npm test` 现在先运行 `tests/tsconfig.json` 类型检查，测试不再直接访问 private 字段。
+
 > **修复状态（2026-12-20）**：已修复。`OrbitControls.update(dt = 1/60)` 改为帧率无关指数阻尼：`dampingFactor`（默认 0.12）作为 60Hz 参考帧的每帧比例，`lambda = -ln(1 - factor) × 60`，实际 `alpha = 1 - exp(-lambda × dt)`；`dt` 限制在 `[0, 0.1]` 秒（NaN 回退 1/60）；禁用阻尼时仍即时吸附，数值收敛阈值 1e-6。记录上一次已写入相机的 yaw/pitch/radius/target 与 `hasAppliedCamera`：只有状态变化、target 变化（含 `setTarget` / 直接改 target）或首帧才调用 `setPosition().lookAt()`，收敛后的静态帧不再标脏相机。四个 demo 的 rAF 循环都改为用时间戳计算 dt 传入 `controls.update(dt)`。初始目标：`PerspectiveCamera` 新增 `isLookAtActive` 与 `getLookAtTarget(out?)`（返回拷贝）；`OrbitControls` 构造函数在相机已 lookAt 时以该目标为球心，`syncFromCamera()` 仍保留手动 target 反推工作流的旧语义。Camera 每帧路径：`PerspectiveCamera` / `OrthographicCamera` 缓存复用 `eye: Vec3`（不再 `vec3.fromValues` 每帧分配）；`PerspectiveCamera.updateCameraMatrices()` 以 `worldMatrixVersion + useLookAt 模式 + projectionVersion` 作为缓存键，未变化的稳态直接提前返回，位置/父级变化、lookAt、cancelLookAt、`updateProjectionMatrix()` 均正确失效。验证：纯逻辑单测 27 项全过——lookAt(1,2,3) 构造控制器后 target/radius/yaw/pitch 正确；未 lookAt 的手动 target + syncFromCamera 保留 target；60Hz 与 144Hz 跑同样 0.25s yaw/pitch 一致（差 <1e-6），与 `1-exp(-lambda*dt)` 公式一致；`update()` 默认等于 `update(1/60)`；`update(10)` 等价 `update(0.1)`；关闭阻尼即时吸附；稳态连续更新无 setPosition/lookAt，旋转/收敛后重新计数仍为 0，`setTarget` 后下一帧重新写入；view/VP 哨兵证明未变化时跳过、位置/lookAt/投影/cancelLookAt 变化时重算；OrthographicCamera 正常。真实 WebGPU 集成测试 6 项全过：ForwardRenderer + OrbitControls 阻尼旋转 8 帧相机 VP 有变化、120 次更新后收敛、稳态 VP 不再变化、全程无 validation / uncaptured error。
 
 - **阻尼与帧率相关**：`OrbitControls.ts:133-158` 的 `value += (target - value) * dampingFactor` 是每帧固定比例，60Hz 与 144Hz 的手感和收敛速度不同。建议按 dt 用 `1 - Math.exp(-lambda * dt)`。
 - **每帧都标脏相机**：`update()` 结尾（`:169-171`）总是 `setPosition() + lookAt()`，即使已经收敛到目标附近；`lookAt` 不 `cancelLookAt`，`PerspectiveCamera.updateCameraMatrices`（`Camera.ts:81-92`）每帧都走 `mat4.lookAt` 并 **`vec3.fromValues` 新建眼睛向量**（`OrthographicCamera` 在 `:248-253` 同样每次新建）。README 强调的 zero-GC 只覆盖了视锥，建议缓存 `eye: Vec3`，并在没有输入且已收敛时跳过更新。
 - **初始目标假设**：`syncFromCamera()`（`:41-69`）只从相机位置反推球坐标，target 用的是自身默认的 `(0,0,0)`（`camera.target` 是 private，控制器读不到）。如果相机在构造控制器前 `lookAt(1,2,3)`，第一次 `update()` 会把相机拉向原点观察，画面跳变。建议构造函数接受 `target`，或让相机暴露 `getLookAtTarget()`。
-- 另外 `onPan` 用的 `camera.viewMatrix` 是上一帧的，同一帧先 rotate 再 pan 会有轻微滞后，一般可接受。
+- ~~另外 `onPan` 用的 `camera.viewMatrix` 是上一帧的，同一帧先 rotate 再 pan 会有轻微滞后，一般可接受。~~ 已修复（见上方后续修复）：改为从当前 yaw/pitch 推导 right/up。
 
 ### M15　Box3 / boundingBox 的逐顶点 CPU 计算
 
@@ -416,7 +420,7 @@ updateAttribute(name, data): this {
 - **L4　按材质特性编译特化管线**：`pbr.wgsl` 无条件执行法线贴图采样、`dpdx/dpdy` 与 TBN 求逆平方根（`:107-133`）、`textureNumLevels` 等；没有 normalMap 的材质也在算。可用 `hasNormalMap` / `hasEmissiveMap` 等 uniform 或 pipeline 变体（两个 shader 变体由 `#define` 生成）省掉。Lambert / Phong / PBR 的阴影采样同理可用 H1 的开关分支跳过。
 - **L5　主线程输入与错误提示**：`src/main.ts:51-73` 只处理了 `pointerup`，没有 `pointercancel` / `lostpointercapture`，某些中断场景 `dragButton` 会卡住导致持续拖拽；`:109-137` 的 `async` 文件读取 / IPC 调用没有 `try/catch`，失败只会在控制台；worker 没有 `onerror` / 加载失败提示。可加一个轻量 toast + `pointercancel` 复位。
 - ~~**L6　Electron 侧的小优化**~~：已随 Electron 桌面端移除而作废（`electron/`、`dist-electron/`、相关依赖与 Vite 插件均已删除）。
-- **L7　加测试与计时工具**：目前没有测试。最值钱的是：Buffer 对齐（3 / 9 个索引）、Euler / quat 分解、Frustum 平面与 AABB 边界、`updateAttribute` 后包围盒、材质 dirty 生效、可见性继承；再用截图对比覆盖 H1 / H2 / M5 / H3。GPU 侧可接 `timestamp-query` 统计阴影 Pass 与主 Pass 耗时（只能在支持该特性的设备上启用）。
+- **L7　加测试与计时工具**（✅ 已完成 Node 单测部分，2026-12-20）：已建立 `tests/`，`npm test` 先执行 `tests/tsconfig.json` 类型检查，再使用 Node 内置 `node:test` + esbuild（自定义 `.wgsl?raw` 插件）运行，当前 **29 个测试全部通过**，覆盖 Buffer 4 字节对齐、动态缓冲脏区间 / 扩容重传 / 长度校验、Geometry 输入校验 / setIndex 范围 / boundingBox / updateAttribute、Box3 fast+precise、Node3D 环 / 脏父链 / dispose / traverseVisible、Camera view 缓存、OrbitControls 帧率无关阻尼与 onPan 当前朝向、GPUContext device.lost / uncaptured error 通知、Material dirty / alphaCutoff / 共享 fallback / 贴图所有权、GLTFLoader GLB 边界 / sampler / image.uri / alphaMode / node.matrix / 场景贴图释放、Frustum。**仍待补**：浏览器截图对比（H1 / H2 / M5 / H3 等）、GPU `timestamp-query` 基准与 CI 接入。
 
 ---
 

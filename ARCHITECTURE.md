@@ -228,6 +228,7 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | M14 OrbitControls 帧率无关阻尼 / Camera 缓存 / 初始目标 | controls（`OrbitControls.ts`）+ scene（`Camera.ts`）+ demo 接入层（rAF dt） | 控制器只调用相机公开 API（`isLookAtActive` / `getLookAtTarget`）；相机缓存属于 scene 层内部；renderer / loader / core 未变，无跨层反向依赖 |
 | M15 Box3 / boundingBox 快速路径 | scene（`BoundingBox.ts` / `Geometry.ts`） | 纯 scene 层内部 CPU 优化；`setFromObject` 新增可选 precise 参数向后兼容，renderer 既有 AABB 调用无接口破坏 |
 | M17 输入校验 / device.lost 处理 | core（`GPUContext.ts`、`StaticBuffers.ts`、`DynamicBuffers.ts`）+ scene（`Geometry.ts`）+ main 接入层（worker `gpu-error` 浮层） | core 只提供 `onError` / `deviceLost` / `GPUContextErrorInfo` 与 worker `postMessage` 通知，不依赖 UI / loader；main 只消费消息并显示浮层；无跨层反向依赖 |
+| 后续 GLTF 贴图所有权 + 自动化测试（L7） | loader（`GLTFLoader` 调用 `Material.adoptTextures`）+ scene（`Material` 引用计数 / `Texture2D` 幂等 destroy）+ `tests/`（独立测试目录） | 所有权 API 留在 scene 层，loader 只交代其创建的资源；tests 不进入 `src` 构建，不引入运行时依赖或跨层 import |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。
 

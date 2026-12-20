@@ -115,16 +115,18 @@ export class OrbitControls {
    * 响应鼠标右键拖拽平移（沿着相机当前的局部右方向与上方向平移观察中心）
    */
   onPan(dx: number, dy: number): void {
-    // 1. 直接从相机世界矩阵的第 0 列提取相机右方向 (Right)，第 1 列提取相机上方向 (Up)
-    // 注：由于 camera 使用了 lookAt，需根据当前 viewMatrix 的第 0 行和第 1 行提取屏幕水平/垂直基向量最精准
-    const m = this.camera.viewMatrix;
-    const rightX = m.at(0) ?? 1;
-    const rightY = m.at(4) ?? 0;
-    const rightZ = m.at(8) ?? 0;
-
-    const upX = m.at(1) ?? 0;
-    const upY = m.at(5) ?? 1;
-    const upZ = m.at(9) ?? 0;
+    // 1. 从当前球坐标实际状态推导相机 right/up（与 lookAt 的 viewMatrix 基一致）。
+    //    不再读取上一帧 camera.viewMatrix，避免 controls.update 后同帧旋转再 pan 使用旧方向。
+    const cy = Math.cos(this.yaw);
+    const sy = Math.sin(this.yaw);
+    const cp = Math.cos(this.pitch);
+    const sp = Math.sin(this.pitch);
+    const rightX = cy;
+    const rightY = 0;
+    const rightZ = -sy;
+    const upX = -sy * sp;
+    const upY = cp;
+    const upZ = -cy * sp;
 
     // 2. 平移距离与当前观察距离 radius 成正比，保证远近手感一致
     const factor = this.targetRadius * this.panSpeed;

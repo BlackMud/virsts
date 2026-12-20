@@ -673,6 +673,15 @@ export class GLTFLoader {
 
         if (!materialFactory) ownedMaterials.add(mat);
         mat.name = ctx.name;
+        // GLTFLoader 创建的贴图交给该材质接管：场景 dispose -> material.destroy 时
+        // 通过共享引用计数释放，多材质引用同一 Texture2D 时只在最后一个释放时销毁。
+        mat.adoptTextures([
+          baseMap,
+          metallicRoughnessMap,
+          normalMap,
+          emissiveMap,
+          occlusionMap,
+        ]);
         loadedMaterials[matIdx] = mat;
       }
     }

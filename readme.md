@@ -16,6 +16,7 @@ npm run dev
 
 - `npm run build`：执行 `tsc && vite build`，静态产物输出到 `dist/`
 - `npm run preview`：本地预览构建产物
+- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 29 项，无需浏览器 / GPU）
 - 交互：左键拖拽旋转、右键拖拽平移、滚轮缩放；右上角按钮或直接拖入 `.glb` 可热替换模型
 
 ---
@@ -160,7 +161,7 @@ npm run dev
 1. **动态缓冲扩容的队列围栏安全回收 (`DynamicBufferBase`)**：
    * 当 `DynamicStorageBuffer` 容量不足触发 2 倍扩容（`allocateStorage`）时，新缓冲立即替换并重建 `BindGroup`；旧缓冲不会立刻同步销毁，而是挂载到 `device.queue.onSubmittedWorkDone()` 回调中，**等待上一帧已提交的 GPU 指令全部执行完毕后再安全调用 `.destroy()`**。`DynamicStorageBuffer.push` / `DynamicUniformBuffer.allocateAndWrite` 在推进游标前拒绝超过 `elementFloatCount` 的 values（短于对齐槽位仍允许）；`DynamicVertexBuffer.pushVertices` 要求长度为 `elementFloatCount` 的整数倍。
 2. **场景树多态去重清理 (`Node3D.dispose()`)**：
-    * 切换或销毁场景时，通过 `Node3D.dispose()` 深度遍历整棵子树，利用 `Set` 登记表对跨模型共享的 `Geometry`（顶点与索引缓冲）和 `Material`（材质 UBO）进行**引用去重**；材质兜底纹理按 `GPUDevice` 共享并带引用计数，材质 `destroy()` 只减引用，最后一个引用释放时销毁一次。`ForwardRenderer.destroy()` 也会释放 1×1×6 fallback 环境纹理与天空盒/阴影/缓冲等自有资源。
+    * 切换或销毁场景时，通过 `Node3D.dispose()` 深度遍历整棵子树，利用 `Set` 登记表对跨模型共享的 `Geometry`（顶点与索引缓冲）和 `Material`（材质 UBO）进行**引用去重**；材质兜底纹理按 `GPUDevice` 共享并带引用计数，材质 `destroy()` 只减引用，最后一个引用释放时销毁一次。`GLTFLoader` 创建的贴图通过 `Material.adoptTextures()` 交给材质引用计数托管（多材质共享同一 `Texture2D` 时最后一个 material.destroy 才释放，`Texture2D.destroy()` 幂等），因此场景 `dispose()` 会一并回收 GLTF 贴图。`ForwardRenderer.destroy()` 也会释放 1×1×6 fallback 环境纹理与天空盒/阴影/缓冲等自有资源。
 3. **全局只读资源池跨场景常驻复用**：
    * 编译后的 `GPUShaderModule`、`GPURenderPipeline`（保存在 `PipelineCache` 中）、`GPUBindGroupLayout`（保存在 `WeakMap` 中）以及 `GPUSampler`（保存在 `Texture2D` 采样器缓存池中）在引擎生命周期内常驻复用，消除运行时重复编译与创建开销。
 
