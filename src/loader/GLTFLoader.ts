@@ -433,9 +433,7 @@ export class GLTFLoader {
       node.name = nodeDef.name ?? `Node_${nodeIndex}`;
 
       if (nodeDef.matrix) {
-        const m = new Float32Array(nodeDef.matrix);
-        mat4.getTranslation(m, node.position);
-        mat4.getScaling(m, node.scale);
+        applyNodeMatrix(node, nodeDef.matrix);
       } else {
         if (nodeDef.translation) {
           node.setPosition(
@@ -588,6 +586,60 @@ export class GLTFLoader {
     }
   }
 }
+
+/**
+ * 把 glTF 的 node.matrix（列主序 16 元素，可分解为 TRS 的仿射矩阵）还原到 Node3D：
+ * T 直接写入 position；三列长度作为 scale；去除缩放后的正交旋转矩阵转四元数，
+ * 再转成 Node3D 使用的 YXZ 欧拉角写入 rotation。
+ */
+function applyNodeMatrix(node: Node3D, matrix: ArrayLike<number>): void {
+  if (matrix.length !== 16) {
+    throw new Error(
+      `glTF node.matrix 必须包含 16 个元素，当前为 ${matrix.length}`,
+    );
+  }
+  const m = new Float32Array(matrix);
+
+  // 平移：矩阵第 4 列
+  node.setPosition(m[12] ?? 0, m[13] ?? 0, m[14] ?? 0);
+
+  // 三列向量的长度 = 缩放绝对值
+  const sxAbs = Math.hypot(m[0] ?? 0, m[1] ?? 0, m[2] ?? 0);
+  const syAbs = Math.hypot(m[4] ?? 0, m[5] ?? 0, m[6] ?? 0);
+  const szAbs = Math.hypot(m[8] ?? 0, m[9] ?? 0, m[10] ?? 0);
+
+  // 负行列式（镜像）时把符号吸收到 X 轴缩放，保证归一化后的旋转矩阵行列式为 +1
+  const det =
+    m[0] * (m[5] * m[10] - m[6] * m[9]) -
+    m[4] * (m[1] * m[10] - m[2] * m[9]) +
+    m[8] * (m[1] * m[6] - m[2] * m[5]);
+  const sx = det < 0 ? -sxAbs : sxAbs;
+  node.setScale(sx, syAbs, szAbs);
+
+  // 退化矩阵（某轴缩放为 0）：旋转不可唯一恢复，保留平移/缩放，不产生 NaN
+  if (sxAbs === 0 || syAbs === 0 || szAbs === 0) {
+    node.setRotation(0, 0, 0);
+    return;
+  }
+
+  // 去除缩放得到旋转矩阵：R 的列 = M 的列 / 对应缩放
+  const r = mat4.identity();
+  r[0] = m[0] / sx;
+  r[1] = m[1] / sx;
+  r[2] = m[2] / sx;
+  r[4] = m[4] / syAbs;
+  r[5] = m[5] / syAbs;
+  r[6] = m[6] / syAbs;
+  r[8] = m[8] / szAbs;
+  r[9] = m[9] / szAbs;
+  r[10] = m[10] / szAbs;
+
+  // 旋转矩阵 → 四元数 → Node3D 的 YXZ 欧拉角（与 updateLocalMatrix 的 Ry * Rx * Rz 对应）
+  const q = quat.fromMat(r);
+  const euler = quatToEulerYXZ([q[0] ?? 0, q[1] ?? 0, q[2] ?? 0, q[3] ?? 1]);
+  node.setRotation(euler[0], euler[1], euler[2]);
+}
+
 function quatToEulerYXZ(
   q: [number, number, number, number],
 ): [number, number, number] {

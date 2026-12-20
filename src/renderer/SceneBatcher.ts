@@ -156,8 +156,8 @@ export class SceneBatcher {
       this.frustum.setFromProjectionMatrix(viewProjectionMatrix);
     }
 
-    scene.traverse((node) => {
-      if (!node.visible) return;
+    // traverseVisible：父节点 visible=false 时整棵子树被剪枝，不参与主通道与阴影收集
+    scene.traverseVisible((node) => {
       if (node instanceof Mesh) {
         // 视锥体剔除检测：完全在镜头外的物体直接跳过矩阵求逆与上传！
         if (doCull) {

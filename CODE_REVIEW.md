@@ -7,7 +7,7 @@
 > **验证方式**：逐文件静态审查 + `tsc --noEmit` 通过（exit 0）+ Python 解析 GLB 的 JSON 块  
 > **局限**：没有在真实浏览器 / GPU 上运行复现。文中「运行时失败」类结论是按 WebGPU 规范与代码路径推导的，全部需要在真机上按文末清单复测。
 >
-> **修复进度**：H1（阴影开关）、H2（主相机外投影者）、H3（GLTF PBR 贴图接入）、H4（索引写入 4 字节对齐）已修复；Electron 桌面端已按用户要求移除；其余条目仍为审查时状态。
+> **修复进度**：H1（阴影开关）、H2（主相机外投影者）、H3（GLTF PBR 贴图接入）、H4（索引写入 4 字节对齐）、H5（PBR 参数运行期修改）、H6（updateAttribute 同步 positionData / AABB）、H7（visible 可见性继承）已修复 — 全部高优先级项完成；中优先级 M1（glTF `node.matrix` 旋转分解）已修复；Electron 桌面端已按用户要求移除；其余条目仍为审查时状态。
 
 ---
 
@@ -62,15 +62,15 @@
 | **H2**（✅ 已修复） | 阴影投影者复用了主相机剔除结果，视锥外物体不投影 | `src/renderer/ForwardRenderers.ts:228-241`；`ShadowMapManager.ts:101-139` |
 | **H3**（✅ 已修复） | GLTFLoader 未提取 / 接入 PBR 贴图，PBRMaterial 从未被实例化 | `src/loader/GLTFLoader.ts:5-11, 286-308, 487-515` |
 | **H4**（✅ 已修复） | 奇数长度的 `Uint16Array` 索引写入违反 WebGPU 4 字节对齐 | `src/core/buffer/StaticBuffers.ts:31-39, 87-101` |
-| **H5** | PBRMaterial 公开参数首次绑定后再修改不生效 | `src/scene/Material.ts:318-347, 397-437` |
-| **H6** | `updateAttribute('position')` 后 AABB 仍按旧 `positionData` 计算 | `src/scene/Geometry.ts:163-172, 254-273` |
-| **H7** | 父节点 `visible=false` 不会隐藏子节点 | `src/renderer/SceneBatcher.ts:125-158`；`Node3D.ts:230-235` |
+| **H5**（✅ 已修复） | PBRMaterial 公开参数首次绑定后再修改不生效 | `src/scene/Material.ts:318-347, 397-437` |
+| **H6**（✅ 已修复） | `updateAttribute('position')` 后 AABB 仍按旧 `positionData` 计算 | `src/scene/Geometry.ts:163-172, 254-273` |
+| **H7**（✅ 已修复） | 父节点 `visible=false` 不会隐藏子节点 | `src/renderer/SceneBatcher.ts:125-158`；`Node3D.ts:230-235` |
 
 ### 中优先级
 
 | 编号 | 问题 | 主要位置 |
 | :---: | :--- | :--- |
-| **M1** | glTF 节点 `matrix` 的旋转部分被丢弃 | `GLTFLoader.ts:396-415` |
+| **M1**（✅ 已修复） | glTF 节点 `matrix` 的旋转部分被丢弃 | `GLTFLoader.ts:396-415` |
 | **M2** | glTF accessor 一律按 float32 读取，`componentType` / `normalized` 被忽略 | `GLTFLoader.ts:454-485` |
 | **M3** | 每帧每个 batch 都把整段 WGSL `JSON.stringify` 成管线缓存 key | `ForwardRenderers.ts:402-451`、`PipelineCache.ts:57-74` |
 | **M4** | 动态缓冲每帧全量上传，无脏区 / 无变化跳过（README 描述为「脏切片局部上传」） | `DynamicBuffers.ts:116-128, 320-325` |
@@ -195,6 +195,8 @@ this.device.queue.writeBuffer(this.buffer, byteOffset, bytes.buffer, bytes.byteO
 
 ### H5　`PBRMaterial` 的公开参数改完之后不生效
 
+> **修复状态（2026-12-20）**：已修复。`Material` 的单一 `isDirty` 拆为 `uniformDirty`（只重写并上传 UBO）与 `bindGroupDirty`（只有贴图 / 采样器变化才重建绑定组），`setColor` / Phong setter 只标 `uniformDirty`；`PBRMaterial` 的 `metallic` / `roughness` / `normalScale` / `occlusionStrength` / `emissiveColor` 改为 getter/setter（直接赋值即自动标脏，相同值跳过），四张 PBR 贴图（含基类 base `map`）可读写并标 `bindGroupDirty`；新增 `setMetallic` / `setRoughness` / `setNormalScale` / `setOcclusionStrength` / `setEmissiveColor` / `setMetallicRoughnessMap` / `setNormalMap` / `setEmissiveMap` / `setOcclusionMap` 链式 setter。`destroy()` 会复位脏标记，再次 `getBindGroup()` 仍能正确重建。已用真实 WebGPU（无头 Edge / Intel GPU）验证 28 项检查全部通过：UBO-only 改动复用同一 `GPUBindGroup` 与 `UniformBuffer`、贴图改动重建绑定组、测试后继续 `ForwardRenderer.render()` 无 validation / uncaptured error；顺带验证了 H4 奇数 `Uint16` 索引在真实设备写入正常。
+
 **位置**：`src/scene/Material.ts:318-347`（`metallic` / `roughness` / `normalScale` / `emissiveColor` 是 public 字段，3 个 map 是 private 且没有 setter）、`:397-437`（只在 `this.isDirty || !this.pbrBindGroup` 时写入 UBO 并重建绑定组）。对照：`PhongMaterial.setShininess` / `setSpecularStrength` 有 `this.isDirty = true`（`:232-241`）。
 
 **现状**：首次 `getBindGroup()` 之后 `isDirty = false`、`pbrBindGroup` 被缓存。之后写 `material.roughness = 0.2` 或 `material.emissiveColor = [...]` **不会**把 `isDirty` 置 true，UBO 不会重写，绑定组也不重建；逻辑上 `normalMap` 等私有字段更是无法在构造后修改。
@@ -207,6 +209,8 @@ this.device.queue.writeBuffer(this.buffer, byteOffset, bytes.buffer, bytes.byteO
 - 更细粒度地拆 `uniformDirty` 与 `bindingDirty`：改颜色 / 金属度只需重写 UBO，不必重建 `GPUBindGroup`（目前 `setColor` 也会重建绑定组）。
 
 ### H6　`Geometry.updateAttribute` 更新 position 后，AABB / 视锥剔除仍用旧顶点
+
+> **修复状态（2026-12-20）**：已修复。`updateAttribute()` 先校验 `data.byteLength === entry.buffer.byteLength`（不一致抛 `RangeError`，不写入也不改状态），写入成功且 `name === "position"` 时同步 `this.positionData = data` 并把 `_boundingBox` 置空；更新 normal / uv 等不再清空包围盒缓存；返回 `this` 支持链式调用。已用假 GPUDevice 驱动真实 `Geometry` 完成 16 项逻辑检查：初始 AABB、position 更新后 AABB 刷新为 `{min:[1,2,3], max:[10,11,12]}`、GPU 字节一致、`getPositions()` 返回新数组、normal 更新后缓存对象不变、短 / 长数据均抛 `RangeError` 且未写入、缺失属性抛错、二次 position 更新继续生效。
 
 **位置**：`src/scene/Geometry.ts:163-172`（只 `entry.buffer.write(data)` 和 `this._boundingBox = null`）、`:98-101`（`positionData` 在 `setAttribute` 时保存引用）、`:254-273`（`boundingBox` 始终遍历 `this.positionData`）；使用方 `src/renderer/SceneBatcher.ts:130-137`。
 
@@ -236,6 +240,8 @@ updateAttribute(name, data): this {
 
 ### H7　父节点 `visible = false` 不会隐藏子节点
 
+> **修复状态（2026-12-20）**：已修复。`Node3D` 新增 `traverseVisible(callback)`：节点 `visible=false` 时直接返回、不递归后代；`SceneBatcher.prepareBatches` 改用 `scene.traverseVisible(...)` 收集批次（移除原先只看当前节点的 `if (!node.visible) return`）。普通 `traverse()` 保持遍历全部节点，供 `Box3.setFromObject` / `clone` / `dispose` 使用。已用假 GPUDevice 驱动真实 SceneBatcher 验证 10 项检查：隐藏容器时嵌套子树与隐藏 Mesh 的子节点都不进主通道与阴影、`traverseVisible` 剪枝正确、`traverse` 仍见全部 8 个节点、恢复可见后批次恢复（含嵌套透明物体）、隐藏状态不计入 `culledCount`、根节点隐藏时无批次。
+
 **位置**：`src/renderer/SceneBatcher.ts:125-158`（`scene.traverse((node) => { if (!node.visible) return; if (node instanceof Mesh) ... })`）；`src/scene/Node3D.ts:230-235`（`traverse` 无条件递归全部 children）。
 
 **现状**：回调里的 `return` 只跳过当前节点。子节点的 `visible` 仍是自己的默认值 `true`，照样会被加入合批。Three.js 等引擎中隐藏父级应隐藏整棵子树。
@@ -249,6 +255,8 @@ updateAttribute(name, data): this {
 ## 四、中优先级问题详情
 
 ### M1　glTF `node.matrix` 的旋转被丢弃
+
+> **修复状态（2026-12-20）**：已修复。`GLTFLoader` 新增 `applyNodeMatrix(node, matrix)`（`nodeDef.matrix` 分支调用）：平移写入 `position`；三列向量长度作为缩放绝对值，按 3×3 行列式符号处理镜像并把负号吸收到 X 轴缩放；归一化三列得到旋转矩阵，用 `quat.fromMat` 转四元数，再经既有 `quatToEulerYXZ` 转成与 `Node3D.updateLocalMatrix()` 一致的 YXZ 欧拉角写入 `rotation`。某轴缩放为 0 的退化矩阵保留平移 / 缩放且不产生 NaN。验证：构造只含 `node.matrix` 的最小 GLB 交给真实 `GLTFLoader.parseGLB`，29 个矩阵节点的 `localMatrix` 与原始 TRS 矩阵最大误差 `8.05e-7`（含 ±90° 万向锁、负缩放、24 组随机 TRS）；子节点 `worldMatrix = 父矩阵 × 子 TRS` 误差 `3e-8`；零缩放节点矩阵有限。仅改 loader 层，未触碰 renderer / core。
 
 `GLTFLoader.ts:396-415`：当节点使用 `matrix` 而不是 TRS 时，代码只调用了 `mat4.getTranslation(m, node.position)` 与 `mat4.getScaling(m, node.scale)`，**没有提取旋转**。glTF 2.0 允许用 16 元 matrix 表达 TRS，带旋转的矩阵节点会摆错姿态。建议用四元数分解（`mat4.getRotation` / `mat4.decompose` 一类）后写入 `rotation`，或者给 Node3D 增加直接设置局部矩阵的接口并绕过 TRS。带 `matrix` 的节点在自带头盔中为 0 个，所以 demo 没暴露。
 

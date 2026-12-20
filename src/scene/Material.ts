@@ -48,7 +48,11 @@ export abstract class Material {
 
   protected uniformBuffer: UniformBuffer | null = null;
   private bindGroup: GPUBindGroup | null = null;
-  protected isDirty = true;
+
+  /** UBO 脏：只重写并上传 uniform 数据，不重建绑定组 */
+  protected uniformDirty = true;
+  /** 绑定组脏：贴图 / 采样器变化时需要重建 GPUBindGroup */
+  protected bindGroupDirty = true;
 
   // 所有标准材质共用完全一致的 @group(1)
   // 布局：binding 0 (UBO), binding 1 (Sampler), binding 2 (Texture)
@@ -80,7 +84,7 @@ export abstract class Material {
    */
   setColor(r: number, g: number, b: number, a = 1): this {
     this.color = [r, g, b, a];
-    this.isDirty = true;
+    this.markUniformDirty();
     return this;
   }
 
@@ -91,8 +95,18 @@ export abstract class Material {
    */
   setMap(texture: Texture2D | null): this {
     this.map = texture;
-    this.isDirty = true;
+    this.markBindGroupDirty();
     return this;
+  }
+
+  /** 只标记 uniform 参数脏，可在下次 getBindGroup 时只重写 UBO */
+  protected markUniformDirty(): void {
+    this.uniformDirty = true;
+  }
+
+  /** 标记贴图绑定脏，下次 getBindGroup 需要重建 GPUBindGroup */
+  protected markBindGroupDirty(): void {
+    this.bindGroupDirty = true;
   }
 
   /**
@@ -143,13 +157,19 @@ export abstract class Material {
         this.getUniformFloatCount(),
         `${this.name || "Material"} UBO`,
       );
+      // 新建 UBO 后必须重新上传数据并重建绑定组
+      this.uniformDirty = true;
+      this.bindGroupDirty = true;
     }
 
-    if (this.isDirty || !this.bindGroup) {
+    if (this.uniformDirty) {
       this.uniformBuffer.set(this.color, 0);
       this.writeExtraUniforms(this.uniformBuffer);
       this.uniformBuffer.upload();
+      this.uniformDirty = false;
+    }
 
+    if (this.bindGroupDirty || !this.bindGroup) {
       let activeTex = this.map;
       if (!activeTex) {
         if (!this.ownedFallbackTex) {
@@ -168,7 +188,7 @@ export abstract class Material {
         ],
       });
 
-      this.isDirty = false;
+      this.bindGroupDirty = false;
     }
 
     return this.bindGroup;
@@ -180,6 +200,9 @@ export abstract class Material {
     this.uniformBuffer = null;
     this.ownedFallbackTex = null;
     this.bindGroup = null;
+    // 销毁后重新 getBindGroup 时，需要重新上传 UBO 并创建绑定组
+    this.uniformDirty = true;
+    this.bindGroupDirty = true;
   }
 }
 
@@ -231,12 +254,12 @@ export class PhongMaterial extends Material {
   }
   setShininess(value: number): this {
     this.shininess = value;
-    this.isDirty = true;
+    this.markUniformDirty();
     return this;
   }
   setSpecularStrength(value: number): this {
     this.specularStrength = value;
-    this.isDirty = true;
+    this.markUniformDirty();
     return this;
   }
   getShaderCode(): string {
@@ -327,16 +350,16 @@ export interface PBRMaterialOptions extends BaseMaterialOptions {
 }
 
 export class PBRMaterial extends Material {
-  public metallic: number;
-  public roughness: number;
-  public normalScale: number;
-  public occlusionStrength: number;
-  public emissiveColor: [number, number, number];
+  private _metallic: number;
+  private _roughness: number;
+  private _normalScale: number;
+  private _occlusionStrength: number;
+  private _emissiveColor: [number, number, number];
 
-  private metallicRoughnessMap: Texture2D | null;
-  private normalMap: Texture2D | null;
-  private emissiveMap: Texture2D | null;
-  private occlusionMap: Texture2D | null;
+  private _metallicRoughnessMap: Texture2D | null;
+  private _normalMap: Texture2D | null;
+  private _emissiveMap: Texture2D | null;
+  private _occlusionMap: Texture2D | null;
 
   private fallbackWhiteTex: Texture2D | null = null;
   private fallbackFlatNormalTex: Texture2D | null = null;
@@ -347,18 +370,151 @@ export class PBRMaterial extends Material {
   constructor(options: PBRMaterialOptions = {}) {
     super(options);
     this.name = "PBRPipeline";
-    this.metallic = options.metallic ?? 1.0;
-    this.roughness = options.roughness ?? 1.0;
-    this.normalScale = options.normalScale ?? 1.0;
-    this.occlusionStrength = options.occlusionStrength ?? 1.0;
-    this.emissiveColor = options.emissiveColor
+    this._metallic = options.metallic ?? 1.0;
+    this._roughness = options.roughness ?? 1.0;
+    this._normalScale = options.normalScale ?? 1.0;
+    this._occlusionStrength = options.occlusionStrength ?? 1.0;
+    this._emissiveColor = options.emissiveColor
       ? [...options.emissiveColor]
       : [0, 0, 0];
 
-    this.metallicRoughnessMap = options.metallicRoughnessMap ?? null;
-    this.normalMap = options.normalMap ?? null;
-    this.emissiveMap = options.emissiveMap ?? null;
-    this.occlusionMap = options.occlusionMap ?? null;
+    this._metallicRoughnessMap = options.metallicRoughnessMap ?? null;
+    this._normalMap = options.normalMap ?? null;
+    this._emissiveMap = options.emissiveMap ?? null;
+    this._occlusionMap = options.occlusionMap ?? null;
+  }
+
+  // ==========================================================================
+  // 运行期修改参数：标量 / 颜色只标脏 UBO，贴图变化才标脏绑定组
+  // 直接赋值 material.roughness = 0.2 也会走 setter 自动生效
+  // ==========================================================================
+  public get metallic(): number {
+    return this._metallic;
+  }
+  public set metallic(value: number) {
+    if (this._metallic === value) return;
+    this._metallic = value;
+    this.markUniformDirty();
+  }
+
+  public get roughness(): number {
+    return this._roughness;
+  }
+  public set roughness(value: number) {
+    if (this._roughness === value) return;
+    this._roughness = value;
+    this.markUniformDirty();
+  }
+
+  public get normalScale(): number {
+    return this._normalScale;
+  }
+  public set normalScale(value: number) {
+    if (this._normalScale === value) return;
+    this._normalScale = value;
+    this.markUniformDirty();
+  }
+
+  public get occlusionStrength(): number {
+    return this._occlusionStrength;
+  }
+  public set occlusionStrength(value: number) {
+    if (this._occlusionStrength === value) return;
+    this._occlusionStrength = value;
+    this.markUniformDirty();
+  }
+
+  public get emissiveColor(): [number, number, number] {
+    return this._emissiveColor;
+  }
+  public set emissiveColor(value: [number, number, number]) {
+    const c = this._emissiveColor;
+    if (c && c[0] === value[0] && c[1] === value[1] && c[2] === value[2]) {
+      return;
+    }
+    this._emissiveColor = [value[0], value[1], value[2]];
+    this.markUniformDirty();
+  }
+
+  public get metallicRoughnessMap(): Texture2D | null {
+    return this._metallicRoughnessMap;
+  }
+  public set metallicRoughnessMap(texture: Texture2D | null) {
+    if (this._metallicRoughnessMap === texture) return;
+    this._metallicRoughnessMap = texture;
+    this.markBindGroupDirty();
+  }
+
+  public get normalMap(): Texture2D | null {
+    return this._normalMap;
+  }
+  public set normalMap(texture: Texture2D | null) {
+    if (this._normalMap === texture) return;
+    this._normalMap = texture;
+    this.markBindGroupDirty();
+  }
+
+  public get emissiveMap(): Texture2D | null {
+    return this._emissiveMap;
+  }
+  public set emissiveMap(texture: Texture2D | null) {
+    if (this._emissiveMap === texture) return;
+    this._emissiveMap = texture;
+    this.markBindGroupDirty();
+  }
+
+  public get occlusionMap(): Texture2D | null {
+    return this._occlusionMap;
+  }
+  public set occlusionMap(texture: Texture2D | null) {
+    if (this._occlusionMap === texture) return;
+    this._occlusionMap = texture;
+    this.markBindGroupDirty();
+  }
+
+  /** 链式设置金属度（纯标量，只重传 UBO） */
+  setMetallic(value: number): this {
+    this.metallic = value;
+    return this;
+  }
+  /** 链式设置粗糙度（纯标量，只重传 UBO） */
+  setRoughness(value: number): this {
+    this.roughness = value;
+    return this;
+  }
+  setNormalScale(value: number): this {
+    this.normalScale = value;
+    return this;
+  }
+  setOcclusionStrength(value: number): this {
+    this.occlusionStrength = value;
+    return this;
+  }
+  /** 逐通道修改自发光颜色；直接给 emissiveColor 赋新数组同样会标脏 */
+  setEmissiveColor(r: number, g: number, b: number): this {
+    const c = this._emissiveColor;
+    if (c[0] === r && c[1] === g && c[2] === b) return this;
+    c[0] = r;
+    c[1] = g;
+    c[2] = b;
+    this.markUniformDirty();
+    return this;
+  }
+  setMetallicRoughnessMap(texture: Texture2D | null): this {
+    this.metallicRoughnessMap = texture;
+    return this;
+  }
+  setNormalMap(texture: Texture2D | null): this {
+    this.normalMap = texture;
+    return this;
+  }
+  setEmissiveMap(texture: Texture2D | null): this {
+    this.emissiveMap = texture;
+    return this;
+  }
+  setOcclusionMap(texture: Texture2D | null): this {
+    this.occlusionMap = texture;
+    return this;
   }
 
   getShaderCode(): string {
@@ -411,13 +567,19 @@ export class PBRMaterial extends Material {
         this.getUniformFloatCount(),
         "PBRMaterial UBO",
       );
+      // 新建 UBO 后必须重新上传数据并重建绑定组
+      this.uniformDirty = true;
+      this.bindGroupDirty = true;
     }
 
-    if (this.isDirty || !this.pbrBindGroup) {
+    if (this.uniformDirty) {
       this.uniformBuffer.set(this.color, 0);
       this.writeExtraUniforms(this.uniformBuffer);
       this.uniformBuffer.upload();
+      this.uniformDirty = false;
+    }
 
+    if (this.bindGroupDirty || !this.pbrBindGroup) {
       if (!this.fallbackWhiteTex) {
         this.fallbackWhiteTex = Texture2D.createSolidColor(
           device,
@@ -452,7 +614,7 @@ export class PBRMaterial extends Material {
         ],
       });
 
-      this.isDirty = false;
+      this.bindGroupDirty = false;
     }
 
     return this.pbrBindGroup;

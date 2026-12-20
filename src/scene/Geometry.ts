@@ -156,19 +156,37 @@ export class Geometry {
   /**
    * 原地更新已有属性的数据（适合动态形变网格，不重建 GPUBuffer）
    *
+   * 要求新数据与现有缓冲字节数一致（顶点数量不能通过本方法改变，顶点数变化请用 setAttribute 重建）。
+   * 仅更新 position 时才会同步 CPU 侧位置数据并失效 AABB 缓存；更新其它属性不影响包围盒。
+   *
    * @param name - 属性名
    * @param data - 新的属性数据
+   * @returns this 返回几何体实例，支持链式调用
    * @throws {Error} 如果属性不存在或不是 VertexBuffer
+   * @throws {RangeError} 如果新数据与现有缓冲的字节数不一致
    */
-  updateAttribute(name: vertexName, data: Float32Array): void {
+  updateAttribute(name: vertexName, data: Float32Array): this {
     const entry = this.attributes.get(name);
     if (!entry) {
       throw new Error(`无法更新不存在的属性: ${name}`);
     }
-    if (entry.buffer instanceof VertexBuffer) {
-      entry.buffer.write(data);
+    if (!(entry.buffer instanceof VertexBuffer)) {
+      throw new Error(`属性 "${name}" 不是静态 VertexBuffer，无法原地更新`);
+    }
+    if (data.byteLength !== entry.buffer.byteLength) {
+      throw new RangeError(
+        `无法原地更新属性 "${name}"：新数据 ${data.byteLength} 字节，` +
+          `现有缓冲 ${entry.buffer.byteLength} 字节；顶点数量变化请使用 setAttribute 重建`,
+      );
+    }
+
+    entry.buffer.write(data);
+    if (name === "position") {
+      // 包围盒与 Box3.setFromObject 都从 positionData 计算，必须同步成新的 CPU 数组
+      this.positionData = data;
       this._boundingBox = null;
     }
+    return this;
   }
 
   /**

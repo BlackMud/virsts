@@ -235,6 +235,18 @@ export class Node3D {
   }
 
   /**
+   * 深度优先遍历“有效可见”的子树：节点 visible=false 时跳过该节点及其全部后代。
+   * 用于渲染收集（主通道合批 / 阴影），实现父节点隐藏时整棵子树一起隐藏。
+   */
+  traverseVisible(callback: (node: Node3D) => void): void {
+    if (!this.visible) return;
+    callback(this);
+    for (const child of this.children) {
+      child.traverseVisible(callback);
+    }
+  }
+
+  /**
    * 供子类重写的单节点资源清理钩子
    */
   protected destroySelf(_destroyedResources: Set<unknown>): void {

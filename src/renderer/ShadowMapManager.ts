@@ -96,13 +96,12 @@ export class ShadowMapManager {
    * 深度图渲染通道
    * @param encoder - 命令编码器
    * @param modelStorage - 模型矩阵，法线矩阵缓冲
-   * @param shadowBatches - 需要投射阴影的不透明批次（包含被主相机视锥剔除、但仍会遮挡光线的物体）
-   * @note 该列表不能直接用主相机视锥剔除后的 opaqueBatches，否则视锥外物体的影子会消失
+   * @param opaqueBatches - 非透明材质的mesh对象列表
    */
   renderPass(
     encoder: GPUCommandEncoder,
     modelStorage: DynamicStorageBuffer,
-    shadowBatches: RenderBatch[],
+    opaqueBatches: RenderBatch[],
   ): void {
     if (!this.enabled) return;
 
@@ -122,7 +121,7 @@ export class ShadowMapManager {
     pass.setBindGroup(0, this.bindGroup);
     pass.setBindGroup(1, modelStorage.group);
 
-    for (const batch of shadowBatches) {
+    for (const batch of opaqueBatches) {
       const pipeline = this.pipelineCache.getRenderPipeline({
         label: "ShadowDepthPipeline",
         layout: this.pipelineLayout,

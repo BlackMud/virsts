@@ -2,6 +2,8 @@
 
 一个基于现代 WebGPU 与 TypeScript 从零构建的轻量化、高性能 3D 渲染引擎。项目采用**“底层硬件抽象 -> 中层场景图 -> 上层渲染调度”**的三层解耦架构，全核心代码实现 **100% 零 DOM 依赖**，原生支持基于 `OffscreenCanvas` 的 Web Worker 离屏多线程渲染。
 
+> 架构分层边界、依赖方向与插件扩展约定见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+
 ## 🚀 快速开始（浏览器）
 
 项目已移除 Electron 桌面端，使用 Vite 直接在浏览器中运行：
@@ -178,21 +180,24 @@ npm run dev
   - 支持位移、旋转（`Y -> X -> Z` 欧拉角）、缩放及多层级父子嵌套。
   - 引入 **`localDirty` 与 `worldDirty` 双层脏标记及剪枝传播**，静止物体每帧零矩阵乘法；内置 `worldMatrixVersion` 版本递增器供下游缓存识别变换状态。
   - 内置多态虚方法钩子 `dispose()`，支持跨层级共享几何体与材质的去重显存清理（零循环引用）。
+  - `visible` 支持层级继承：`traverseVisible()` 遇到 `visible=false` 的节点即剪掉整棵子树，隐藏父节点后其所有后代不参与主通道合批与阴影；普通 `traverse()` 仍遍历全部节点供包围盒 / clone / dispose 使用。
 - **双模式投影相机与视锥体 (`Camera.ts` & `Frustum.ts`)**：
   - **`PerspectiveCamera` & `OrthographicCamera`**：支持 `lookAt` 目标追踪与纯逆矩阵自由漫游，适配 WebGPU `[0, 1]` 深度范围。
   - **`Frustum`**：实现 Gribb-Hartmann 六平面提取算法（精准适配 WebGPU 近平面 `Z >= 0`），提供基于 AABB 投影半径的 zero-GC 视锥体相交检测 (`intersectsBox`)。
 - **多槽位几何体与包围盒 (`Geometry.ts` & `BoundingBox.ts`)**：
   - 采用 SoA（分缓冲存储）模式，自动映射标准着色器端口（`position`、`normal`、`uv`），惰性计算并缓存局部空间 AABB 包围盒 (`boundingBox`)。
+  - 动态形变可调用 `updateAttribute(name, data)` 原地写入 GPU 缓冲：数据字节数必须与现有缓冲一致；仅更新 `position` 会同步 CPU 侧位置数据并失效 AABB 缓存，其它属性更新不再误清包围盒。
   - 实现轴对齐包围盒 `Box3`，支持计算多层级模型的精确几何中心与三轴跨度，并提供 `fitModelToSize` 一键居中并归一化缩放外部模型。
 - **面向对象材质体系与独立 WGSL 着色器 (`Material.ts` & `src/shaders/*.wgsl`)**：
-  - 采用模板方法模式抽象出 `Material` 基类，统一封装颜色、贴图、UBO/BindGroup 缓存与资源销毁；着色器全部抽离为独立原生 `.wgsl` 文件并通过 Vite `?raw` 静态导入（零 `#include` 预处理，VS Code 原生零红线提示）。
+  - 采用模板方法模式抽象出 `Material` 基类，统一封装颜色、贴图、UBO/BindGroup 缓存与资源销毁；采用 `uniformDirty` / `bindGroupDirty` 分级脏标记（改颜色 / 标量只重传 UBO，换贴图才重建绑定组）；着色器全部抽离为独立原生 `.wgsl` 文件并通过 Vite `?raw` 静态导入（零 `#include` 预处理，VS Code 原生零红线提示）。
   - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（Cook-Torrance 微表面物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、遮蔽贴图 `occlusionMap`、**基于天空盒 Mipmap 的 IBL 真实环境漫反射与镜面反射**以及 ACES Filmic 色调映射）。
+  - `PBRMaterial` 的 `metallic` / `roughness` / `normalScale` / `occlusionStrength` / `emissiveColor` 支持运行期直接赋值（自动标记 UBO 脏），并提供 `setMetallic` / `setRoughness` / `setNormalScale` / `setOcclusionStrength` / `setEmissiveColor` 链式 setter；`normalMap` / `metallicRoughnessMap` / `emissiveMap` / `occlusionMap` 可读写，变更后自动重建绑定组。
   - 全面接入**法线逆转置矩阵 (`NormalMatrix`)** 与统一控制流 **3×3 PCF 软阴影采样 (`calcShadow`)**。
 - **360° 立方体天空盒 (`Skybox.ts` & `src/shaders/skybox.wgsl`)**：
   - 采用零 `VertexBuffer` 全屏大三角形 + 剥离平移的逆视图投影矩阵，输出深度 `1.0` 配合 `less-equal` 深度测试实现 Early-Z 零算力浪费渲染；支持 6 图加载与带多级模糊 Mipmap 的程序化大气生成。
 - **多类型光源与模型加载 (`Light.ts` & `GLTFLoader.ts`)**：
   - 支持 `DirectionalLight`（平行光）、`PointLight`（点光源）与 `SpotLight`（内外张角聚光灯）。
-  - 零依赖解析 `.glb` 二进制文件，还原节点树、几何体及完整 PBR 贴图集（`baseColor` / `metallicRoughness` / `normal` / `emissive` / `occlusion` 五类贴图与 `metallic` / `roughness` / `normalScale` / `emissiveFactor` / `occlusionStrength` 因子）；非 Unlit 材质默认由 `PBRMaterial` 渲染，贴图仅在被材质引用时按需解码上传。
+  - 零依赖解析 `.glb` 二进制文件，还原节点树、几何体及完整 PBR 贴图集（`baseColor` / `metallicRoughness` / `normal` / `emissive` / `occlusion` 五类贴图与 `metallic` / `roughness` / `normalScale` / `emissiveFactor` / `occlusionStrength` 因子）；非 Unlit 材质默认由 `PBRMaterial` 渲染，贴图仅在被材质引用时按需解码上传。节点同时支持 `translation/rotation/scale` 与 `node.matrix`：matrix 会分解为 TRS（含负行列式镜像符号处理与零缩放退化保护），旋转经四元数转换为 YXZ 欧拉角写回 `Node3D`。
 
 ### 3. 第三层：模块化前向渲染调度与交互 (`src/renderer/`, `src/controls/`)
 - **三模块解耦渲染管线 (`src/renderer/`)**：
