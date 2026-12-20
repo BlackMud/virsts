@@ -59,8 +59,10 @@ if (rawArgs.includes("--list")) {
   console.log(allScenarios.join("\n"));
   process.exit(0);
 }
+const updateGolden = rawArgs.includes("--update-golden");
 const requested = rawArgs.filter((arg) => !arg.startsWith("-"));
-const names = requested.length ? requested : allScenarios;
+let names = requested.length ? requested : allScenarios;
+if (updateGolden && requested.length === 0) names = ["screenshots"];
 for (const name of names) {
   if (!allScenarios.includes(name)) {
     throw new Error(`未知 GPU scenario: ${name}（可用: ${allScenarios.join(", ")}）`);
@@ -70,6 +72,8 @@ const browserPath = findBrowser();
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "virsts-gpu-tests-"));
 const bundleDir = path.join(tempRoot, "bundles");
+const goldenDir = path.join(testsDir, "golden");
+fs.mkdirSync(goldenDir, { recursive: true });
 fs.mkdirSync(bundleDir, { recursive: true });
 
 await esbuild.build({
@@ -99,7 +103,7 @@ await esbuild.build({
 });
 
 function makeHtml() {
-  return "<!doctype html><meta charset='utf-8'><title>virsts GPU tests</title><body><script type='module' src='/bundle.mjs'></script></body>";
+  return `<!doctype html><meta charset='utf-8'><title>virsts GPU tests</title><body><script>window.__UPDATE_GOLDEN__ = ${updateGolden ? "true" : "false"};</script><script type='module' src='/bundle.mjs'></script></body>`;
 }
 
 async function runScenario(name) {
@@ -140,6 +144,30 @@ async function runScenario(name) {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
       res.end(fs.readFileSync(bundlePath));
       return;
+    }
+    if (
+      updateGolden &&
+      req.method === "POST" &&
+      urlPath.startsWith("/golden-update/")
+    ) {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const fileName = path.basename(urlPath.slice("/golden-update/".length));
+        fs.writeFileSync(path.join(goldenDir, fileName), Buffer.concat(chunks));
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("ok");
+      });
+      return;
+    }
+    if (req.method === "GET" && urlPath.startsWith("/golden/")) {
+      const fileName = path.basename(urlPath.slice("/golden/".length));
+      const file = path.join(goldenDir, fileName);
+      if (fs.existsSync(file)) {
+        res.writeHead(200, { "content-type": "image/png" });
+        res.end(fs.readFileSync(file));
+        return;
+      }
     }
     if (req.method === "GET" && urlPath.startsWith("/models/")) {
       const base = path.basename(urlPath);

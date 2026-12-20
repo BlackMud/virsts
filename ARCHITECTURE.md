@@ -236,6 +236,7 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | Bloom 后处理（默认 3 Pass） | renderer（`BloomPass.ts`：两个半分辨率 RenderTarget、提取 / 水平 / 垂直模糊；`ForwardRenderer` 配置与调度；`TonemapPass` 合成）+ shaders（独立 `bloomExtract.wgsl` / `bloomBlur.wgsl`，修改 `tonemap.wgsl` 叠加 bloom）+ tests/gpu（`bloom.ts` 像素回读） | Bloom 配置留在 renderer；三个 Bloom shader 独立自包含，无公共 chunk / 无 TS 拼接；Tonemap 仍只读取 HDR / Bloom view 写 canvas；resize 时复用 RenderTarget / bindGroup 重建逻辑，无反向依赖 |
 | 视觉 / 像素级回归（L7 延伸） | `tests/gpu/scenarios/visual.ts` + `tests/gpu/half.ts`；仅消费生产 renderer 公开/运行时可见资源，不进入 `src` | 测试读取真实 HDR 目标与 Tonemap 输出做像素断言；不侵入运行时 API，不改变渲染逻辑 |
 | GPU timestamp-query 基准 | core（`GPUContext.create` 可选请求 `timestamp-query` + `timestampQueryEnabled`）+ renderer（`GpuTimestampProfiler`、`ForwardRenderer.enableGpuTiming()/readGpuTiming()` 在 Pass 边界写 timestamp）+ `tests/gpu/scenarios/gpu-timing.ts` | 计时是 opt-in，未请求 feature 时 `enableGpuTiming()` 返回 false；profiler 只管理 query set / resolve / map readback，不改变 Pass 逻辑；不支持 feature 的硬件场景 skipped |
+| Golden PNG 截图回归 | `tests/gpu/screenshotScene.ts` + `tests/gpu/scenarios/screenshots.ts` + `tests/gpu/golden/hdr-bloom.png` + runner 的 `/golden/` 与 `--update-golden` 支持 | 测试独立目录，不进入 src 构建；场景消费生产模块 + 真实 HDR/Bloom 目标，仅做容差比较；golden 需显式重建，不影响运行时 |
 | L7 真实 GPU 回归 + benchmark（`npm run test:gpu`） | `tests/gpu/`（独立测试目录：runner / scenarios / harness）；场景 import 生产模块，不进入 `src` 构建 | 测试通过公开 API + DOM 驱动，不侵入 core/renderer/scene；headless 浏览器运行真实 GPU 校验，Node 单测仍由 `npm test` 保持快速离线 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。
