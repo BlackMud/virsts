@@ -15,3 +15,13 @@ export function floatToHalf(value: number): number {
   }
   return sign | (halfExponent << 10) | (mantissa >>> 13);
 }
+
+/** IEEE 754 binary16 位模式 -> JS number（支持 normal / zero / inf / NaN）。 */
+export function halfToFloat(half: number): number {
+  const sign = half & 0x8000 ? -1 : 1;
+  const exponent = (half >>> 10) & 0x1f;
+  const mantissa = half & 0x3ff;
+  if (exponent === 0) return sign * mantissa * 2 ** -24;
+  if (exponent === 31) return mantissa ? NaN : sign * Infinity;
+  return sign * (1 + mantissa / 1024) * 2 ** (exponent - 15);
+}
