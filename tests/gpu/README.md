@@ -22,6 +22,7 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
 | `visual` | 真实 `ForwardRenderer` 32×32 HDR 目标像素回读：不透明 Basic 色 (0.5,0.25,0.1)、透明 0.5 alpha 线性混合 (0.35,0.325,0.45)、Tonemap 端到端匹配 sRGB 186/182/201、阴影开启使 21 个像素变暗且总亮度下降；无 validation error |
 | `ui` | 真实浏览器 DOM + FakeWorker 动态导入 `main.ts`：pointerdown/move/cancel 与 right pan/lostpointercapture 复位、worker error/messageerror/app-error toast、拖入 .glb、File.arrayBuffer 失败 toast、GPU device-lost 浮层 |
 | `benchmark` | 64 个共享 Geometry+Material 实例 + 12 个不同批组合的不透明物体 + 6 个透明物体；关视锥剔除；预热 4 帧后测 30 帧，并做 `sortOpaqueBatches` on/off A/B；输出 `renderer.stats` 中位数 |
+| `gpu-timing` | `timestamp-query` 实测 GPU Pass 毫秒：静态帧 main/bloom/tonemap；每帧移动 caster 后包含 shadow；需要设备支持 timestamp-query，不支持时跳过 |
 
 ## 示例基准输出（仅参考，硬件/浏览器版本相关）
 
@@ -58,8 +59,19 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
 - L2 排序 + 绑定缓存把 main vertex/index bind 从 **39/13 降到 12/4**（含 skybox 后透明路径单独 reset 的 3/1），但按 Geometry 分组使 `materialBindSwitches` 从 11 增到 19——这是用更多材质绑定组切换换更少的顶点/索引绑定。
 - `cpuRenderMs` / `cpuEncodeMs` 是 CPU 墙钟中位数，不是 GPU timestamp-query；该合成场景很小，headless 计时噪声较大，**不要把它当作速度阈值或单次排序收益的证明**，只作为后续优化的可重复基线。
 
+### GPU timestamp-query 示例（`gpu-timing`，2026-12-20 本机 Edge / Intel GPU）
+
+```json
+{
+  "static": { "frames": 8, "medianFrameGpuMs": 0.094062, "mainMs": 0.029271, "bloomMs": 0.04526, "tonemapMs": 0.019948 },
+  "shadowInvalidating": { "frames": 8, "medianFrameGpuMs": 0.238957, "shadowMs": 0.113489, "mainMs": 0.059739, "bloomMs": 0.045677, "tonemapMs": 0.019792 },
+  "cpuMedianRenderMs": 0.3999999761581421
+}
+```
+
+该场景通过 `GPUContext.create(..., { enableTimestampQuery: true })` 请求 feature；设备不支持时输出 skipped 并正常结束。数值是硬件 / 浏览器相关的单个示例，不是绝对性能保证。
+
 ## 尚未覆盖
 
 - 截图 / 像素级视觉回归（颜色管线、阴影 bias 调参、透明排序外观）；
-- GPU `timestamp-query` 真实 Pass 耗时（待接入）；
 - CI 中运行（需要带可用 WebGPU 的 runner；本地 Windows + Edge 已验证）。

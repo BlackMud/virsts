@@ -18,6 +18,12 @@ import { SceneBatcher, type RenderBatch } from "./SceneBatcher";
 import { ShadowMapManager, type ShadowPassStats } from "./ShadowMapManager";
 import { TonemapPass } from "./TonemapPass";
 import { BloomPass } from "./BloomPass";
+import {
+  GpuTimestampProfiler,
+  type GpuFrameTimings,
+} from "./GpuTimestampProfiler";
+
+export type { GpuFrameTimings } from "./GpuTimestampProfiler";
 
 interface GeometryPipelineVariant {
   vertexBuffers: GPUVertexBufferLayout[];
@@ -178,10 +184,44 @@ export class ForwardRenderer {
     Material,
     MaterialPipelineEntry
   >();
+  private gpuProfiler: GpuTimestampProfiler | null = null;
+  private pendingGpuTiming: Promise<GpuFrameTimings> | null = null;
 
   /** 最近一帧统计（reused per frame；需要保存请复制） */
   public get stats(): Readonly<ForwardRenderStats> {
     return this.renderStats;
+  }
+
+  /** 当前 GPUDevice 是否已启用 timestamp-query feature。 */
+  public get gpuTimingSupported(): boolean {
+    return this.device.features.has("timestamp-query");
+  }
+
+  /**
+   * 启用 / 禁用可选的 GPU Pass 计时（shadow / main / bloom / tonemap，单位 ms）。
+   * 需要 GPUContext.create(canvas, label, { enableTimestampQuery: true }) 请求 feature；
+   * 启用后每帧 render() 末尾自动 resolve timestamp，请在下一帧前 await readGpuTiming()。
+   * @returns 是否成功启用（设备不支持时为 false）
+   */
+  public enableGpuTiming(enabled = true): boolean {
+    if (!enabled) {
+      this.gpuProfiler?.destroy();
+      this.gpuProfiler = null;
+      this.pendingGpuTiming = null;
+      return false;
+    }
+    if (!this.gpuTimingSupported) return false;
+    if (!this.gpuProfiler) {
+      this.gpuProfiler = new GpuTimestampProfiler(this.device);
+    }
+    return true;
+  }
+
+  /** 读取上一帧的各 Pass GPU 时长（ms）；未启用或无帧时为 null。 */
+  public async readGpuTiming(): Promise<GpuFrameTimings | null> {
+    const pending = this.pendingGpuTiming;
+    this.pendingGpuTiming = null;
+    return pending ? await pending : null;
   }
 
   constructor(gpu: GPUContext) {
@@ -464,9 +504,11 @@ export class ForwardRenderer {
 
     const encodeStart = performance.now();
     const encoder = this.device.createCommandEncoder();
+    this.gpuProfiler?.beginFrame();
 
     // Pass 1: 阴影深度通道（仅缓存失效时录制；否则直接复用现有深度图）
     if (needsShadowRender) {
+      this.gpuProfiler?.mark(encoder, "shadow:start");
       shadowPassStats = this.shadowManager.renderPass(
         encoder,
         this.batcher.modelStorage,
@@ -476,9 +518,11 @@ export class ForwardRenderer {
       stats.shadowVertexBindCalls = shadowPassStats.vertexBindCalls;
       stats.shadowIndexBindCalls = shadowPassStats.indexBindCalls;
       stats.shadowPipelineSwitches = shadowPassStats.pipelineSwitches;
+      this.gpuProfiler?.mark(encoder, "shadow:end");
     }
 
     // Pass 2: 主渲染通道（渲染到 rgba16float HDR 目标）
+    this.gpuProfiler?.mark(encoder, "main:start");
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
@@ -521,17 +565,21 @@ export class ForwardRenderer {
     this.drawBatchList(pass, transparentBatches);
 
     pass.end();
+    this.gpuProfiler?.mark(encoder, "main:end");
     // Pass 3: Bloom（可选，3 个全屏 Pass：提取 / 水平模糊 / 垂直模糊）
     const bloomActive = this.bloomEnabled && this.bloomStrength > 0;
     let postProcessDraws = 0;
     if (bloomActive) {
+      this.gpuProfiler?.mark(encoder, "bloom:start");
       postProcessDraws += this.bloomPass.render(
         encoder,
         this.hdrTarget.view,
         { threshold: this.bloomThreshold, radius: this.bloomRadius },
       );
+      this.gpuProfiler?.mark(encoder, "bloom:end");
     }
     // Pass 4: HDR (+Bloom) -> ACES Filmic -> sRGB OETF 输出到 canvas
+    this.gpuProfiler?.mark(encoder, "tonemap:start");
     this.tonemapPass.render(
       encoder,
       this.hdrTarget.view,
@@ -539,8 +587,12 @@ export class ForwardRenderer {
       bloomActive ? this.bloomPass.bloomView : undefined,
       bloomActive ? this.bloomStrength : 0,
     );
+    this.gpuProfiler?.mark(encoder, "tonemap:end");
     stats.postProcessDrawCalls = postProcessDraws + 1;
     this.device.queue.submit([encoder.finish()]);
+    if (this.gpuProfiler) {
+      this.pendingGpuTiming = this.gpuProfiler.endFrame();
+    }
 
     const renderEnd = performance.now();
     stats.drawCalls = stats.mainDrawCalls + stats.shadowDrawCalls;
@@ -795,6 +847,9 @@ export class ForwardRenderer {
   }
 
   destroy(): void {
+    this.gpuProfiler?.destroy();
+    this.gpuProfiler = null;
+    this.pendingGpuTiming = null;
     this.bloomPass.destroy();
     this.tonemapPass.destroy();
     this.hdrTarget.destroy();

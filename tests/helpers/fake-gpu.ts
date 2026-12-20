@@ -47,6 +47,7 @@ export function createFakeDevice() {
       minUniformBufferOffsetAlignment: 256,
       maxTextureDimension2D: 8192,
     },
+    features: new Set<string>(),
     createBuffer(desc: any) {
       const buffer: any = {
         desc,
