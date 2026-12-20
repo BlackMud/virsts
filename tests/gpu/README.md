@@ -20,6 +20,7 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
 | `hdr` | `TonemapPass` 真实 `rgba16float` → `rgba8unorm` 像素回读：0.18 经 ACES+sRGB 得到 141、alpha 0.5 透传为 128、HDR 4.0 输出 252 不溢出；无 validation error |
 | `bloom` | `BloomPass` 8×8 HDR 亮块 + Tonemap 像素回读：3 个 Bloom Pass、暗邻像素被提亮（26→201）、高阈值完全抑制光晕、关闭 Bloom 路径与无 Bloom 参考一致；无 validation error |
 | `visual` | 真实 `ForwardRenderer` 32×32 HDR 目标像素回读：不透明 Basic 色 (0.5,0.25,0.1)、透明 0.5 alpha 线性混合 (0.35,0.325,0.45)、Tonemap 端到端匹配 sRGB 186/182/201、阴影开启使 21 个像素变暗且总亮度下降；无 validation error |
+| `screenshots` | 160×120 golden PNG `hdr-bloom.png` 容差对比：HDR + Bloom + 透明混合 + clearColor，要求 meanAbsDiff≤2、maxDiff≤64、diff>16 的像素≤0.5%；`npm run test:gpu -- screenshots --update-golden` 可重新生成 golden |
 | `ui` | 真实浏览器 DOM + FakeWorker 动态导入 `main.ts`：pointerdown/move/cancel 与 right pan/lostpointercapture 复位、worker error/messageerror/app-error toast、拖入 .glb、File.arrayBuffer 失败 toast、GPU device-lost 浮层 |
 | `benchmark` | 64 个共享 Geometry+Material 实例 + 12 个不同批组合的不透明物体 + 6 个透明物体；关视锥剔除；预热 4 帧后测 30 帧，并做 `sortOpaqueBatches` on/off A/B；输出 `renderer.stats` 中位数 |
 | `gpu-timing` | `timestamp-query` 实测 GPU Pass 毫秒：静态帧 main/bloom/tonemap；每帧移动 caster 后包含 shadow；需要设备支持 timestamp-query，不支持时跳过 |
@@ -71,7 +72,17 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
 
 该场景通过 `GPUContext.create(..., { enableTimestampQuery: true })` 请求 feature；设备不支持时输出 skipped 并正常结束。数值是硬件 / 浏览器相关的单个示例，不是绝对性能保证。
 
+## Golden 截图
+
+```bash
+npm run test:gpu -- screenshots
+# 有意调整画面后重建 golden（请确认新图符合预期再提交）
+npm run test:gpu -- screenshots --update-golden
+```
+
+基准文件：`tests/gpu/golden/hdr-bloom.png`（160×120）。场景在 `tests/gpu/screenshotScene.ts`：暗色线性 clearColor + 橙色不透明块 + 高亮白块（触发 Bloom）+ 透明青色混合条。比较使用容差而不是逐字节相等：`meanAbsDiff ≤ 2`、`maxDiff ≤ 64`、diff > 16 的像素比例 ≤ 0.5%。
+
 ## 尚未覆盖
 
-- 截图 / 像素级视觉回归（颜色管线、阴影 bias 调参、透明排序外观）；
-- CI 中运行（需要带可用 WebGPU 的 runner；本地 Windows + Edge 已验证）。
+- CI 中运行 GPU 测试（需要带可用 WebGPU 的 runner；本地 Windows + Edge 已验证）；
+- 更多 GPU / 驱动上的 golden 抽查与视觉调参（Bloom 强度、阴影 bias 等）。

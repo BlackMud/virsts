@@ -17,7 +17,7 @@ npm run dev
 - `npm run build`：执行 `tsc && vite build`，静态产物输出到 `dist/`
 - `npm run preview`：本地预览构建产物
 - `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 41 项，无需浏览器 / GPU）
-- `npm run test:gpu`：可选的真实浏览器 GPU 回归（renderer / gltf / hdr / bloom / visual / ui / benchmark / gpu-timing 八场景；需要支持 WebGPU 的 Edge/Chrome，可用 `GPU_TEST_BROWSER` 指定浏览器路径；详见 [tests/gpu/README.md](./tests/gpu/README.md)）
+- `npm run test:gpu`：可选的真实浏览器 GPU 回归（renderer / gltf / hdr / bloom / visual / screenshots / ui / benchmark / gpu-timing 九场景；需要支持 WebGPU 的 Edge/Chrome，可用 `GPU_TEST_BROWSER` 指定浏览器路径；详见 [tests/gpu/README.md](./tests/gpu/README.md)）
 - 交互：左键拖拽旋转、右键拖拽平移、滚轮缩放；右上角按钮或直接拖入 `.glb` 可热替换模型
 
 ---
@@ -238,7 +238,7 @@ npm run dev
 
 ### 阶段二：光影进阶与后处理管线
 - [ ] **聚光灯实时阴影 (`SpotLight Shadow Mapping`)**：在 `ShadowMapManager` 中扩展透视投影深度通道，支持主聚光灯投射动态透视阴影。
-- [ ] **HDR 泛光后处理 (`Bloom Post-Processing`)**：引入离屏 HDR 颜色缓冲（`rgba16float`），对头盔自发光灯条与高光部分提取高斯模糊泛光，构建后处理渲染通道链。
+- [x] **HDR 泛光后处理 (`Bloom Post-Processing`)**：已完成 `rgba16float` HDR 目标、半分辨率亮部提取 + 水平/垂直 9-tap Gaussian 模糊 + Tonemap 合成，默认开启且可配置 `bloomEnabled` / `bloomThreshold` / `bloomStrength` / `bloomRadius`。
 
 ### 阶段三：GPU 通用计算与特效
 - [ ] **GPU 计算着色器 (`Compute Shader`) 粒子系统**：利用可读写 `DynamicStorageBuffer` 编写 `@compute` 计算管线，实现零 CPU 干预的万级物理粒子特效。
