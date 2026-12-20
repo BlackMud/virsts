@@ -142,6 +142,8 @@ export class ForwardRenderer {
   public bloomStrength = 0.35;
   /** Bloom 模糊半径（单位：半分辨率 texel 的步长倍数） */
   public bloomRadius = 1.0;
+  /** 色调映射前的线性 HDR 曝光倍率（默认 1.0） */
+  public exposure = 1.0;
 
   private readonly renderStats: ForwardRenderStats = {
     ...EMPTY_FORWARD_RENDER_STATS,
@@ -586,6 +588,7 @@ export class ForwardRenderer {
       this.gpu.getCurrentColorView(),
       bloomActive ? this.bloomPass.bloomView : undefined,
       bloomActive ? this.bloomStrength : 0,
+      this.exposure,
     );
     this.gpuProfiler?.mark(encoder, "tonemap:end");
     stats.postProcessDrawCalls = postProcessDraws + 1;

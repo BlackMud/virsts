@@ -17,6 +17,12 @@ import {
   installWorkerErrorReporting,
   reportWorkerError,
 } from "../workerErrorReporting";
+import {
+  applyRenderSettings,
+  captureRenderSettings,
+  normalizeRenderSettings,
+  type RenderSettings,
+} from "../renderSettings";
 installWorkerErrorReporting("gltfTest.worker");
 
 let gpu: GPUContext | null = null;
@@ -25,6 +31,8 @@ let controls: OrbitControls | null = null;
 let activeScene: Node3D | null = null;
 let currentModelRoot: Node3D | null = null;
 let gltfLoader: GLTFLoader | null = null;
+let activeRenderer: ForwardRenderer | null = null;
+let pendingSettings: RenderSettings | null = null;
 
 self.onmessage = async (e: MessageEvent) => {
   const { type, canvas, width, height, dx, dy, deltaY } = e.data;
@@ -42,6 +50,9 @@ self.onmessage = async (e: MessageEvent) => {
     controls.onZoom(deltaY);
   } else if (type === "load-glb-buffer" && e.data.buffer) {
     await replaceModelFromBuffer(e.data.buffer as ArrayBuffer);
+  } else if (type === "render-settings") {
+    pendingSettings = normalizeRenderSettings(e.data.settings);
+    if (activeRenderer) applyRenderSettings(activeRenderer, pendingSettings);
   }
 };
 
@@ -88,6 +99,12 @@ async function initGLTFScene(
   renderer.directionalLight.intensity = 0.2;
   renderer.ambientIntensity = 0.04;
   renderer.enableShadows = false;
+  if (pendingSettings) applyRenderSettings(renderer, pendingSettings);
+  activeRenderer = renderer;
+  self.postMessage({
+    type: "render-settings-snapshot",
+    settings: captureRenderSettings(renderer),
+  });
 
   activeScene = new Node3D();
 

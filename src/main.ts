@@ -1,3 +1,5 @@
+import { RenderSettingsPanel } from "./ui/RenderSettingsPanel";
+
 const canvas = document.querySelector<HTMLCanvasElement>("canvas.webgpu");
 if (!canvas) throw new Error("未找到 canvas.webgpu");
 const offscreen = canvas.transferControlToOffscreen();
@@ -18,6 +20,12 @@ const worker = new Worker(
     type: "module",
   },
 );
+
+const renderSettingsPanel = new RenderSettingsPanel();
+renderSettingsPanel.onChange((settings) => {
+  worker.postMessage({ type: "render-settings", settings });
+});
+document.body.appendChild(renderSettingsPanel.element);
 
 function showGPUDeviceLostOverlay(data: {
   label?: string;
@@ -127,6 +135,8 @@ worker.addEventListener("message", (event: MessageEvent) => {
       typeof data.message === "string" ? data.message : "未知错误";
     const prefix = source.includes("glb") ? "模型加载失败" : "渲染线程错误";
     showToast(`${prefix}：${message}`);
+  } else if (data?.type === "render-settings-snapshot" && data.settings) {
+    renderSettingsPanel.setSettings(data.settings);
   }
 });
 

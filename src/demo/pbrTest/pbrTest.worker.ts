@@ -29,6 +29,12 @@ import {
   installWorkerErrorReporting,
   reportWorkerError,
 } from "../workerErrorReporting";
+import {
+  applyRenderSettings,
+  captureRenderSettings,
+  normalizeRenderSettings,
+  type RenderSettings,
+} from "../renderSettings";
 installWorkerErrorReporting("pbrTest.worker");
 
 let gpu: GPUContext | null = null;
@@ -37,6 +43,8 @@ let controls: OrbitControls | null = null;
 let activeScene: Node3D | null = null;
 let currentModelRoot: Node3D | null = null;
 let gltfLoader: GLTFLoader | null = null;
+let activeRenderer: ForwardRenderer | null = null;
+let pendingSettings: RenderSettings | null = null;
 
 self.onmessage = async (e: MessageEvent) => {
   const { type, canvas, width, height, dx, dy, deltaY } = e.data;
@@ -54,6 +62,9 @@ self.onmessage = async (e: MessageEvent) => {
     controls.onZoom(deltaY);
   } else if (type === "load-glb-buffer" && e.data.buffer) {
     await replaceHeroModel(e.data.buffer as ArrayBuffer);
+  } else if (type === "render-settings") {
+    pendingSettings = normalizeRenderSettings(e.data.settings);
+    if (activeRenderer) applyRenderSettings(activeRenderer, pendingSettings);
   }
 };
 
@@ -98,6 +109,12 @@ async function initPBRDemo(
   renderer.directionalLight.color = [1.0, 0.96, 0.9];
   renderer.directionalLight.intensity = 1.6;
   renderer.ambientIntensity = 0.1;
+  if (pendingSettings) applyRenderSettings(renderer, pendingSettings);
+  activeRenderer = renderer;
+  self.postMessage({
+    type: "render-settings-snapshot",
+    settings: captureRenderSettings(renderer),
+  });
 
   activeScene = new Node3D();
   activeScene.name = "PBR_Demo_Scene";
