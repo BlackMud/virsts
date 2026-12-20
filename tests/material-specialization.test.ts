@@ -110,7 +110,7 @@ test("ForwardRenderer caches per-feature pipeline variants and reuses them when 
   const renderer: any = new ForwardRenderer(gpu);
   const materialPipeline = (index: number) =>
     dev.createdRenderPipelines.filter(
-      (desc: any) => desc.label !== "TonemapPipeline",
+      (desc: any) => desc.label === "BasicPipeline" || desc.label === "PBRPipeline",
     )[index];
   const geometry = new Geometry(dev.device).setAttribute(
     "position",

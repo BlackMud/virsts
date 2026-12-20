@@ -17,6 +17,7 @@ import type { Material } from "../scene/Material";
 import { SceneBatcher, type RenderBatch } from "./SceneBatcher";
 import { ShadowMapManager, type ShadowPassStats } from "./ShadowMapManager";
 import { TonemapPass } from "./TonemapPass";
+import { BloomPass } from "./BloomPass";
 
 interface GeometryPipelineVariant {
   vertexBuffers: GPUVertexBufferLayout[];
@@ -73,7 +74,7 @@ export interface ForwardRenderStats {
   shadowPipelineSwitches: number;
   pipelineSwitches: number;
   materialBindSwitches: number;
-  /** 后处理（当前为 Tonemap 输出）实际发出的 draw 次数 */
+  /** 后处理实际 draw：Tonemap 1 次；默认 Bloom 开启时另加提取 + 水平模糊 + 垂直模糊 3 次 */
   postProcessDrawCalls: number;
   /** 整个 render() 的 CPU 墙钟耗时（ms）；首次渲染包含管线 / 绑定组创建 */
   cpuRenderMs: number;
@@ -127,11 +128,21 @@ export class ForwardRenderer {
   /** L2：是否对不透明批次按实际状态稳定排序；透明批次始终按相机深度排序。 */
   public sortOpaqueBatches = true;
 
+  /** Bloom 总开关；关闭时不录制 Bloom Pass，只在 Tonemap 中叠加 0 */
+  public bloomEnabled = true;
+  /** Bloom 亮部提取阈值（线性 HDR luminance） */
+  public bloomThreshold = 1.0;
+  /** Bloom 叠加到 HDR 的强度 */
+  public bloomStrength = 0.35;
+  /** Bloom 模糊半径（单位：半分辨率 texel 的步长倍数） */
+  public bloomRadius = 1.0;
+
   private readonly renderStats: ForwardRenderStats = {
     ...EMPTY_FORWARD_RENDER_STATS,
   };
   private readonly mainBindCache: GeometryBindCache = createGeometryBindCache();
   private readonly hdrTarget: RenderTarget;
+  private readonly bloomPass: BloomPass;
   private readonly tonemapPass: TonemapPass;
 
   private readonly frameUBO: UniformBuffer;
@@ -189,6 +200,12 @@ export class ForwardRenderer {
           GPUTextureUsage.TEXTURE_BINDING |
           GPUTextureUsage.COPY_SRC,
       },
+    );
+    this.bloomPass = new BloomPass(
+      this.device,
+      this.pipelineCache,
+      gpu.canvas.width,
+      gpu.canvas.height,
     );
     this.tonemapPass = new TonemapPass(
       this.device,
@@ -504,13 +521,25 @@ export class ForwardRenderer {
     this.drawBatchList(pass, transparentBatches);
 
     pass.end();
-    // Pass 3: HDR -> ACES Filmic -> sRGB OETF 输出到 canvas
+    // Pass 3: Bloom（可选，3 个全屏 Pass：提取 / 水平模糊 / 垂直模糊）
+    const bloomActive = this.bloomEnabled && this.bloomStrength > 0;
+    let postProcessDraws = 0;
+    if (bloomActive) {
+      postProcessDraws += this.bloomPass.render(
+        encoder,
+        this.hdrTarget.view,
+        { threshold: this.bloomThreshold, radius: this.bloomRadius },
+      );
+    }
+    // Pass 4: HDR (+Bloom) -> ACES Filmic -> sRGB OETF 输出到 canvas
     this.tonemapPass.render(
       encoder,
       this.hdrTarget.view,
       this.gpu.getCurrentColorView(),
+      bloomActive ? this.bloomPass.bloomView : undefined,
+      bloomActive ? this.bloomStrength : 0,
     );
-    stats.postProcessDrawCalls = 1;
+    stats.postProcessDrawCalls = postProcessDraws + 1;
     this.device.queue.submit([encoder.finish()]);
 
     const renderEnd = performance.now();
@@ -528,6 +557,7 @@ export class ForwardRenderer {
   /** 画布尺寸变化（GPUContext.resize）后懒重建 HDR 颜色目标。 */
   private syncHDRTargetSize(): void {
     this.hdrTarget.resize(this.gpu.canvas.width, this.gpu.canvas.height);
+    this.bloomPass.resize(this.gpu.canvas.width, this.gpu.canvas.height);
   }
 
   /**
@@ -765,6 +795,7 @@ export class ForwardRenderer {
   }
 
   destroy(): void {
+    this.bloomPass.destroy();
     this.tonemapPass.destroy();
     this.hdrTarget.destroy();
     this.frameUBO.destroy();
