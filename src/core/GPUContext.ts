@@ -1,6 +1,11 @@
 // 定义统一的画布类型：兼容主线程 Canvas 和 Worker 中的 OffscreenCanvas
 export type RenderCanvas = HTMLCanvasElement | OffscreenCanvas;
 
+export interface GPUContextCreateOptions {
+  /** 在适配器支持时请求 timestamp-query feature，供 ForwardRenderer.enableGpuTiming() 使用 */
+  enableTimestampQuery?: boolean;
+}
+
 export type GPUContextErrorInfo =
   | {
       kind: "device-lost";
@@ -21,6 +26,7 @@ export class GPUContext {
   public readonly format: GPUTextureFormat; //颜色纹理格式
   public readonly label: string;
   public readonly deviceLost: Promise<GPUDeviceLostInfo>;
+  public readonly timestampQueryEnabled: boolean;
 
   private depthTexture!: GPUTexture; // 深度纹理缓冲
   public depthTextureView!: GPUTextureView; // 深度纹理缓冲视图
@@ -53,6 +59,7 @@ export class GPUContext {
     this.format = format;
     this.label = label;
     this.deviceLost = device.lost;
+    this.timestampQueryEnabled = device.features.has("timestamp-query");
 
     device.addEventListener("uncapturederror", this.handleUncapturedError);
     void device.lost.then((info) => this.handleDeviceLost(info));
@@ -154,13 +161,23 @@ export class GPUContext {
   static async create(
     canvas: RenderCanvas,
     label = "GPUContext",
+    options: GPUContextCreateOptions = {},
   ): Promise<GPUContext> {
     const adapter = await navigator.gpu?.requestAdapter({
       powerPreference: "high-performance",
     });
     if (!adapter) throw new Error("当前环境不支持 WebGPU");
 
-    const device = await adapter.requestDevice();
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (
+      options.enableTimestampQuery &&
+      adapter.features.has("timestamp-query")
+    ) {
+      requiredFeatures.push("timestamp-query");
+    }
+    const device = await adapter.requestDevice(
+      requiredFeatures.length > 0 ? { requiredFeatures } : undefined,
+    );
 
     // HTMLCanvasElement 和 OffscreenCanvas 都支持 getContext("webgpu")
     const context = canvas.getContext("webgpu") as GPUCanvasContext | null;
