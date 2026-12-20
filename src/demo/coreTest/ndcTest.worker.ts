@@ -28,6 +28,9 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
+import { installWorkerErrorReporting } from "../workerErrorReporting";
+installWorkerErrorReporting("ndcTest.worker");
+
 let gpu: GPUContext | null = null;
 
 self.onmessage = async (e: MessageEvent) => {

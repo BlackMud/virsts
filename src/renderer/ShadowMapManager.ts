@@ -3,7 +3,11 @@ import { UniformBuffer, DynamicStorageBuffer } from "../core/buffer";
 import { PipelineCache } from "../core/PipelineCache";
 import { OrthographicCamera } from "../scene/Camera";
 import { DirectionalLight } from "../scene/Light";
-import type { Geometry } from "../scene/Geometry";
+import {
+  createGeometryBindCache,
+  resetGeometryBindCache,
+  type Geometry,
+} from "../scene/Geometry";
 import type { Box3 } from "../scene/BoundingBox";
 import type { RenderBatch } from "./SceneBatcher";
 import shadowDepthShaderCode from "../shaders/shadowDepth.wgsl?raw";
@@ -17,6 +21,13 @@ export interface ShadowBounds {
   far: number;
   /** 手动模式下光源相机到 target 的距离 */
   lightDistance: number;
+}
+
+export interface ShadowPassStats {
+  drawCalls: number;
+  vertexBindCalls: number;
+  indexBindCalls: number;
+  pipelineSwitches: number;
 }
 
 const DEFAULT_SHADOW_BOUNDS: ShadowBounds = {
@@ -61,6 +72,7 @@ export class ShadowMapManager {
     Geometry,
     { vertexBuffers: GPUVertexBufferLayout[]; pipeline: GPURenderPipeline }
   >();
+  private readonly bindCache = createGeometryBindCache();
 
   constructor(
     device: GPUDevice,
@@ -293,8 +305,15 @@ export class ShadowMapManager {
     encoder: GPUCommandEncoder,
     modelStorage: DynamicStorageBuffer,
     opaqueBatches: RenderBatch[],
-  ): void {
-    if (!this.enabled) return;
+  ): ShadowPassStats {
+    const stats: ShadowPassStats = {
+      drawCalls: 0,
+      vertexBindCalls: 0,
+      indexBindCalls: 0,
+      pipelineSwitches: 0,
+    };
+    if (!this.enabled) return stats;
+    resetGeometryBindCache(this.bindCache);
 
     // 只需要生成深度贴图，不需要写入颜色附件
     // 每帧开始之前都要清空重置深度值为1.0
@@ -312,8 +331,10 @@ export class ShadowMapManager {
     pass.setBindGroup(0, this.bindGroup);
     pass.setBindGroup(1, modelStorage.group);
 
+    let lastPipeline: GPURenderPipeline | null = null;
     for (const batch of opaqueBatches) {
-      const vertexBuffers = batch.geometry.getVertexBufferLayouts();
+      // L3：阴影深度 shader 只读取 position，使用 position-only 顶点布局并只绑定该缓冲。
+      const vertexBuffers = batch.geometry.getPositionVertexBufferLayouts();
       let cached = this.pipelineByGeometry.get(batch.geometry);
       if (!cached || cached.vertexBuffers !== vertexBuffers) {
         const pipeline = this.pipelineCache.getRenderPipeline({
@@ -327,12 +348,18 @@ export class ShadowMapManager {
         cached = { vertexBuffers, pipeline };
         this.pipelineByGeometry.set(batch.geometry, cached);
       }
-      pass.setPipeline(cached.pipeline);
-      batch.geometry.bind(pass);
+      if (cached.pipeline !== lastPipeline) {
+        pass.setPipeline(cached.pipeline);
+        lastPipeline = cached.pipeline;
+        stats.pipelineSwitches++;
+      }
+      batch.geometry.bindPosition(pass, this.bindCache, stats);
       batch.geometry.draw(pass, batch.instanceCount, batch.firstInstance);
+      stats.drawCalls++;
     }
 
     pass.end();
+    return stats;
   }
 
   destroy(): void {

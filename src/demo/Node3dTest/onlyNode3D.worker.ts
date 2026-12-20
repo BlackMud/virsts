@@ -27,6 +27,9 @@ fn fs_main() -> @location(0) vec4<f32> {
 }
 `;
 
+import { installWorkerErrorReporting } from "../workerErrorReporting";
+installWorkerErrorReporting("onlyNode3D.worker");
+
 let gpu: GPUContext | null = null;
 
 self.onmessage = async (e: MessageEvent) => {

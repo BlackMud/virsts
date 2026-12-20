@@ -42,6 +42,9 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
+import { installWorkerErrorReporting } from "../workerErrorReporting";
+installWorkerErrorReporting("onlyOrbitControls.worker");
+
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
 let controls: OrbitControls | null = null;

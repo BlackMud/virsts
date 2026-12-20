@@ -16,7 +16,8 @@ npm run dev
 
 - `npm run build`：执行 `tsc && vite build`，静态产物输出到 `dist/`
 - `npm run preview`：本地预览构建产物
-- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 29 项，无需浏览器 / GPU）
+- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 38 项，无需浏览器 / GPU）
+- `npm run test:gpu`：可选的真实浏览器 GPU 回归（renderer / gltf / ui / benchmark 四场景；需要支持 WebGPU 的 Edge/Chrome，可用 `GPU_TEST_BROWSER` 指定浏览器路径；详见 [tests/gpu/README.md](./tests/gpu/README.md)）
 - 交互：左键拖拽旋转、右键拖拽平移、滚轮缩放；右上角按钮或直接拖入 `.glb` 可热替换模型
 
 ---
@@ -47,7 +48,7 @@ npm run dev
 │  - GPUContext：设备初始化、Canvas 自适应与深度缓冲管理                      │
 │  - buffer/：统一接口的静态缓冲与 2 倍自动扩容、队列围栏延迟回收动态缓冲     │
 │  - Texture：纹理视图切片、全局采样器缓存池与 GPU 全屏 Mipmap 生成器         │
-│  - PipelineCache：着色器模块与纯深度/颜色渲染管线哈希缓存池                 │
+│  - PipelineCache：着色器模块与纯深度/颜色渲染管线配置键缓存池                 │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -108,11 +109,13 @@ npm run dev
 │    • @binding(10) GPUSampler: occlusionMap 自身采样器                         │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ @group(2) ：【物体实例变换频段】— 每帧合批上传 1 次，按 instanceIdx 索引读取   │
-│  • @binding(0) DynamicStorageBuffer (128 Bytes / 物体):                      │
+│  • @binding(0) DynamicStorageBuffer (144 Bytes / 物体):                      │
 │      - [0..15]  model (mat4x4<f32>, 64B): 物体世界变换矩阵                    │
 │      - [16..31] normalMatrix (mat4x4<f32>, 64B): 模型矩阵逆转置矩阵           │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
+
+> `@group(2)` 每个实例 **144 Bytes**：`model` 64B + `normalMatrix` 64B + `instanceColor` 16B（`vec4<f32>` 实例颜色乘数，默认 `1,1,1,1`）。
 
 ---
 
@@ -149,8 +152,8 @@ npm run dev
 
 | 渲染通道 | 颜色附件 | 深度附件 | `@group(0)` 绑定 | `@group(1)` 绑定 | `@group(2)` 绑定 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Pass 1: `ShadowPass`** | 无 (`[]`) | `shadowDepthView` (`depth32float`) | `shadowLightUBO` (64B `lightViewProj`) | 直接复用 `modelStorage` (128B/物体) | 未使用 |
-| **Pass 2: `MainPass`** | `currentColorView` | `gpu.depthTextureView` (`depth24plus`) | `frameUBO` + `pointLightStorage` + `shadowDepthView` + `shadowSampler` + `spotLightStorage` | 当前合批材质的 `BindGroup` | `modelStorage` (128B/物体) |
+| **Pass 1: `ShadowPass`** | 无 (`[]`) | `shadowDepthView` (`depth32float`) | `shadowLightUBO` (64B `lightViewProj`) | 直接复用 `modelStorage` (144B/物体) | 未使用 |
+| **Pass 2: `MainPass`** | `currentColorView` | `gpu.depthTextureView` (`depth24plus`) | `frameUBO` + `pointLightStorage` + `shadowDepthView` + `shadowSampler` + `spotLightStorage` + `envMap` (binding 5) + `envSampler` (binding 6) | 当前合批材质的 `BindGroup` | `modelStorage` (144B/物体：model + normalMatrix + instanceColor) |
 
 ---
 
@@ -179,7 +182,7 @@ npm run dev
 - **纹理与硬件加速 Mipmap (`Texture.ts`)**：
   - 封装 `Texture2D`，内置 `GPUSampler` 全局缓存池避免重复创建。
   - 实现基于全屏大三角形降采样的 `MipmapGenerator`，支持在 Web Worker 中自动生成多级渐远纹理金字塔，并提供 1×1 兜底纯色纹理生成。
-- **渲染管线缓存池 (`PipelineCache.ts`)**：按 shader module / pipeline layout 的数值 ID 与管线状态生成轻量 key，复用 `GPUShaderModule` 与 `GPURenderPipeline`（key 不含整段 WGSL，layout 也纳入 key）；同时支持标准颜色管线与纯深度渲染管线（Depth-Only Pipeline）。渲染侧 `ForwardRenderer` 按材质 × 几何体缓存管线变体（着色器、cullMode、depth 状态、transparent、绑组布局或顶点布局变化才失效），`ShadowMapManager` 按 Geometry 缓存阴影管线，`Skybox` 缓存自身管线，未变化帧不再逐 batch 查缓存。
+- **渲染管线缓存池 (`PipelineCache.ts`)**：按 shader module / pipeline layout 的数值 ID 与管线状态生成轻量 key，复用 `GPUShaderModule` 与 `GPURenderPipeline`（key 不含整段 WGSL，layout 也纳入 key）；同时支持标准颜色管线与纯深度渲染管线（Depth-Only Pipeline）。渲染侧 `ForwardRenderer` 按材质 × 几何体 × 材质贴图特性（`featureKey`）缓存管线变体（着色器、cullMode、depth 状态、transparent、绑组布局或顶点布局变化才失效），`ShadowMapManager` 按 Geometry 缓存阴影管线，`Skybox` 缓存自身管线，未变化帧不再逐 batch 查缓存。`PipelineConfig.fragmentConstants`（WGSL override 值）纳入 PipelineCache key（key 按名称排序规范化）并在创建管线时传给 fragment 阶段，不同贴图组合不会误用同一管线。
 
 ### 2. 第二层：场景图、PBR+IBL 材质、天空盒与空间裁剪 (`src/scene/`, `src/shaders/` & `src/loader/`)
 - **3D 空间节点与双层脏矩阵缓存 (`Node3D.ts`)**：
@@ -197,14 +200,14 @@ npm run dev
   - 实现轴对齐包围盒 `Box3`，支持计算多层级模型的几何中心与三轴跨度，并提供 `fitModelToSize` 一键居中并归一化缩放外部模型。`Box3.setFromObject(root, precise=false)` 默认对每个 Mesh 的缓存局部 AABB 做 8 角点相对变换（快速、保守），只有传 `precise=true` 才回退逐顶点紧致 AABB；`fitModelToSize(model, targetSize, precise=false)` 透传该选项。注意 `fitModelToSize` 会覆盖 model 根节点原有 position / scale（子节点变换保留）。
 - **面向对象材质体系与独立 WGSL 着色器 (`Material.ts` & `src/shaders/*.wgsl`)**：
   - 采用模板方法模式抽象出 `Material` 基类，统一封装颜色、贴图、UBO/BindGroup 缓存与资源销毁；采用 `uniformDirty` / `bindGroupDirty` 分级脏标记（改颜色 / 标量只重传 UBO，换贴图才重建绑定组）；着色器全部抽离为独立原生 `.wgsl` 文件并通过 Vite `?raw` 静态导入（零 `#include` 预处理，VS Code 原生零红线提示）。
-  - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（Cook-Torrance 微表面物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、遮蔽贴图 `occlusionMap`、**基于天空盒 Mipmap 的 IBL 真实环境漫反射与镜面反射**以及 ACES Filmic 色调映射 + sRGB 编码）。
+  - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（Cook-Torrance 微表面物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、遮蔽贴图 `occlusionMap`、**基于天空盒 Mipmap 的近似 IBL 环境光照**（按粗糙度做 mip 级反射模糊 + 标量 `envBRDF` 近似，无预卷积 / 无 BRDF LUT）以及 ACES Filmic 色调映射 + sRGB 编码）。
   - `PBRMaterial` 的 `metallic` / `roughness` / `normalScale` / `occlusionStrength` / `emissiveColor` 支持运行期直接赋值（自动标记 UBO 脏），并提供 `setMetallic` / `setRoughness` / `setNormalScale` / `setOcclusionStrength` / `setEmissiveColor` 链式 setter；`normalMap` / `metallicRoughnessMap` / `emissiveMap` / `occlusionMap` 可读写，变更后自动重建绑定组。
   - PBR 每张贴图绑定**自己的 sampler 与 view**（base 1/2、MR 7/3、normal 8/4、emissive 9/5、occlusion 10/6）。无 baseMap 时 1×1 纯白兜底纹理的 nearest sampler 只用于 baseMap（binding 1），不会污染其它真实贴图的采样；`Texture2D` 的各自 sampler 设置均生效。
-  - 统一线性颜色工作流：GLTF 的 `baseColor` / `emissive` 贴图用 `rgba8unorm-srgb` 创建（GPU 采样自动 sRGB→线性解码），`normal` / `metallicRoughness` / `occlusion` 保持线性 `rgba8unorm`；贴图缓存 key 包含 image 索引 + 目标格式 + glTF sampler 配置。Lambert / Phong / PBR 在线性空间完成光照累加后统一 `ACES Filmic → sRGB OETF`；Basic（unlit）与 Skybox 只做 sRGB OETF。按用户约束，每个材质的 WGSL 文件保持完全独立：`wpAcesFilmic()` / `wpLinearToSrgb()` 等显示变换函数直接重复内联在各自文件中（Basic / Skybox 只含 OETF，Lambert / Phong / PBR 同时含 ACES 与 OETF），不抽取公共 WGSL chunk，也不做 TS 字符串拼接。Skybox 立方体纹理改为 `rgba8unorm-srgb`，PBR IBL 采样自动线性化。
+  - 统一线性颜色工作流：GLTF 的 `baseColor` / `emissive` 贴图用 `rgba8unorm-srgb` 创建（GPU 采样自动 sRGB→线性解码），`normal` / `metallicRoughness` / `occlusion` 保持线性 `rgba8unorm`；贴图缓存 key 包含 image 索引 + 目标格式 + glTF sampler 配置。Lambert / Phong / PBR 在线性空间完成光照累加后统一 `ACES Filmic → sRGB OETF`；Basic（unlit）与 Skybox 只做 sRGB OETF。按用户约束，每个材质的 WGSL 文件保持完全独立：`wpAcesFilmic()` / `wpLinearToSrgb()` 等显示变换函数直接重复内联在各自文件中（Basic / Skybox 只含 OETF，Lambert / Phong / PBR 同时含 ACES 与 OETF），不抽取公共 WGSL chunk，也不做 TS 字符串拼接。Skybox 立方体纹理改为 `rgba8unorm-srgb`，PBR IBL 采样自动线性化。四个材质 shader 均以独立文件内的 WGSL `override hasBaseMap`（PBR 另有 `hasMetallicRoughnessMap` / `hasNormalMap` / `hasEmissiveMap` / `hasOcclusionMap`）做编译期特化：`Material.getPipelineFeatureKey()` / `getPipelineConstants()` 给 `ForwardRenderer` 选变体，`PipelineCache.fragmentConstants` 传入创建管线；无贴图时跳过对应 `textureSample` / TBN `dpdx/dpdy` 分支，走与 1×1 兜底等价的数学默认值（无 baseMap：baseColor；无 MR：factor；无 normal：几何法线；无 emissive：emissiveFactor；无 occlusion：1）。不拼 WGSL 字符串，不抽公共 chunk。
   - Alpha 测试：Basic / Lambert / Phong / PBR 的材质 UBO 末尾都有 `alphaParams`（`x = alphaCutoff`），每份独立 WGSL 各自在 `alphaCutoff > 0 && alpha < alphaCutoff` 时 `discard`；GLTF `alphaMode=MASK` 默认 cutoff 0.5，`BLEND` 仍设 `transparent=true` 并关闭 depthWrite。
   - 全面接入**法线逆转置矩阵 (`NormalMatrix`)** 与统一控制流 **3×3 PCF 软阴影采样 (`calcShadow`)**；PCF 的 `texelSize` 与按光源深度范围归一化的 `bias` 由 Frame UBO（`spotLightCountAndFlags.z/.w`）传入，三份材质 shader 各自独立读取并同步维护（不抽公共 WGSL chunk）。
 - **360° 立方体天空盒 (`Skybox.ts` & `src/shaders/skybox.wgsl`)**：
-  - 采用零 `VertexBuffer` 全屏大三角形 + 剥离平移的逆视图投影矩阵，输出深度 `1.0` 配合 `less-equal` 深度测试实现 Early-Z 零算力浪费渲染；支持 6 图加载与带多级模糊 Mipmap 的程序化大气生成。
+  - 采用零 `VertexBuffer` 全屏大三角形 + 剥离平移的逆视图投影矩阵，输出深度 `1.0` 配合 `less-equal` 深度测试实现 Early-Z 零算力浪费渲染；支持 6 图加载与带多级模糊 Mipmap 的程序化大气生成。`Skybox.fromUrls` 的 6 图模式只创建 base level（不生成 mip），粗糙度反射不会模糊；多级 mip 仅程序化天空生成。
 - **多类型光源与模型加载 (`Light.ts` & `GLTFLoader.ts`)**：
   - 支持 `DirectionalLight`（平行光）、`PointLight`（点光源）与 `SpotLight`（内外张角聚光灯）。
   - 零依赖解析 `.glb` 二进制文件，还原节点树、几何体及完整 PBR 贴图集（`baseColor` / `metallicRoughness` / `normal` / `emissive` / `occlusion` 五类贴图与 `metallic` / `roughness` / `normalScale` / `emissiveFactor` / `occlusionStrength` 因子）；非 Unlit 材质默认由 `PBRMaterial` 渲染。加载前先遍历当前 `scene` 的可达节点，只构建可达 mesh、只为可达 material 解码上传贴图，不可达资源不会创建 GPU 对象。贴图支持 `image.bufferView` 与 `image.uri`（data URI / 相对或绝对外部 URL，`load(url)` 以 GLB URL 解析相对路径）；每个唯一 source 并发解码一次，`textures[i].sampler` 的 mag/min/mipmap/wrap 映射为 `GPUSamplerDescriptor`（无 Mipmap 的 minFilter 不生成 mip），同图不同 sampler 分别缓存 Texture2D。支持 `alphaMode=MASK` + `alphaCutoff`、`BLEND`、`KHR_materials_emissive_strength`。加载失败会释放已创建纹理/几何体/内置材质并关闭 bitmap；`parseGLB` 长度、chunk header、chunkLength 越界均抛可读错误。尚未支持 `KHR_texture_transform`、Draco / Meshopt / KTX2 压缩。节点同时支持 `translation/rotation/scale` 与 `node.matrix`：matrix 会分解为 TRS（含负行列式镜像符号处理与零缩放退化保护），旋转经四元数转换为 YXZ 欧拉角写回 `Node3D`。Accessor 按 `componentType`（BYTE / UNSIGNED_BYTE / SHORT / UNSIGNED_SHORT / UNSIGNED_INT / FLOAT）读取，支持 `normalized` 归一化、interleaved `byteStride` 与 `sparse` 覆盖。
@@ -212,10 +215,10 @@ npm run dev
 ### 3. 第三层：模块化前向渲染调度与交互 (`src/renderer/`, `src/controls/`)
 - **三模块解耦渲染管线 (`src/renderer/`)**：
   - **`SceneBatcher.ts`**：集成 **Arvo 18 次乘法快速世界包围盒变换**与主相机 **视锥体剔除（自动统计 `culledCount`）**；按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing）；基于 `worldMatrixVersion` 缓存逆转置法线矩阵，静止物体彻底跳过 `mat4.invert` 求逆运算。透明实例单独收集：按相机视空间深度（局部 AABB 中心经世界矩阵 + viewMatrix 计算）从远到近排序后写入 `modelStorage`，只合并排序后相邻且同 `(Material, Geometry)` 的实例为一批，保证全局混合顺序又不牺牲相邻实例化机会。
-  - **`ShadowMapManager.ts`**：独立管理平行光阴影正交相机追踪、`2048×2048` `depth32float` 深度纹理、硬件比较采样器与正面剔除（`cullMode: "front"`）`ShadowPass` 录制。支持**自动拟合**（默认 `autoFit=true`，按所有不透明 caster 的世界 AABB 包围球 + `fitPadding` 计算 `near/far/lightDistance`，并做 texel snapping 防抖）和手动 `setShadowBounds()`；`fitPadding` / `shadowBias` 可配置。`SceneBatcher` 输出 caster 签名（Mesh / `worldMatrixVersion` / Geometry / `Geometry.version`），`ForwardRenderer` 据此做**静态阴影缓存**：仅光源方向、target、配置、caster 集合/变换/几何数据变化时重绘 Shadow Pass，主相机移动、材质颜色、instanceColor、透明物体移动等不触发阴影重算。
-  - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass -> 不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批`；`destroy()` 释放 Frame/灯光缓冲、阴影资源、天空盒以及 fallback 环境纹理。
+  - **`ShadowMapManager.ts`**：独立管理平行光阴影正交相机追踪、`2048×2048` `depth32float` 深度纹理、硬件比较采样器与正面剔除（`cullMode: "front"`）`ShadowPass` 录制。支持**自动拟合**（默认 `autoFit=true`，按所有不透明 caster 的世界 AABB 包围球 + `fitPadding` 计算 `near/far/lightDistance`，并做 texel snapping 防抖）和手动 `setShadowBounds()`；`fitPadding` / `shadowBias` 可配置。`SceneBatcher` 输出 caster 签名（Mesh / `worldMatrixVersion` / Geometry / `Geometry.version`），`ForwardRenderer` 据此做**静态阴影缓存**：仅光源方向、target、配置、caster 集合/变换/几何数据变化时重绘 Shadow Pass，主相机移动、材质颜色、instanceColor、透明物体移动等不触发阴影重算。阴影 Pass 只使用 position-only 顶点布局（`Geometry.getPositionVertexBufferLayouts()` / `bindPosition()`），只绑定 position 与 index，并缓存上一管线与每 Pass 绑定状态。
+  - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass -> 不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批`；`destroy()` 释放 Frame/灯光缓冲、阴影资源、天空盒以及 fallback 环境纹理。不透明批次按实际 pipeline → Geometry → 材质 BindGroup 稳定排序（`sortOpaqueBatches` 默认开启，透明批次仍按深度排序）；主 Pass 通过 `GeometryBindCache` 跳过本 Pass 中重复的 `setVertexBuffer` / `setIndexBuffer`。`renderer.stats`（只读，每帧复用同一对象）提供 `opaqueBatches` / `transparentBatches` / `shadowBatches`、主 / 阴影 / 合计的 draw、vertex bind、index bind、pipeline switch、`materialBindSwitches`，以及 `cpuRenderMs` / `cpuEncodeMs`（CPU 墙钟，不含 GPU timestamp）。
 - **轨道相机控制器与浏览器文件接入 (`OrbitControls.ts`, `src/main.ts`)**：
-  - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；`update(dt = 1/60)` 用 `alpha = 1 - exp(-lambda * dt)` 做帧率无关阻尼（`dampingFactor` 是 60Hz 参考比例，`dt` 内部 clamp 到 0.1s），旋转/缩放/平移收敛后不再每帧 `setPosition + lookAt` 标脏相机；构造时若相机已 lookAt 会采用其当前目标，`syncFromCamera()` 仍支持手动 target 反推。四个 demo 的 rAF 循环都传入实际 dt。浏览器端支持文件选择与全窗口拖拽 `.glb`，通过 `Transferable` 零拷贝移交 Worker 热替换并安全回收旧显存。
+  - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；`update(dt = 1/60)` 用 `alpha = 1 - exp(-lambda * dt)` 做帧率无关阻尼（`dampingFactor` 是 60Hz 参考比例，`dt` 内部 clamp 到 0.1s），旋转/缩放/平移收敛后不再每帧 `setPosition + lookAt` 标脏相机；构造时若相机已 lookAt 会采用其当前目标，`syncFromCamera()` 仍支持手动 target 反推。四个 demo 的 rAF 循环都传入实际 dt。浏览器端支持文件选择与全窗口拖拽 `.glb`，通过 `Transferable` 零拷贝移交 Worker 热替换并安全回收旧显存；`pointerup` / `pointercancel` / `lostpointercapture` / 窗口失焦都会统一复位拖拽指针，文件读取与发送失败通过轻量 toast 提示。Worker 注册 `error` / `messageerror` 监听，demo worker 通过 `installWorkerErrorReporting()` 把未处理的 Promise rejection 和 `glb-load` 失败以 `{type:"app-error", source, message}` 发到主线程显示 toast（`workerErrorReporting.ts`）。
 - **PBR 贴图接入验证 Demo (`src/demo/pbrTest/pbrTest.worker.ts`)**：
   - 默认 PBR 工厂加载 `DamagedHelmet.glb`（五类贴图全部生效），并展示一排不同金属度 / 粗糙度的 PBR 对照球；`src/main.ts` 当前入口指向该 Demo。
 

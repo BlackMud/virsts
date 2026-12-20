@@ -6,10 +6,15 @@ import { Node3D } from "../scene/Node3D";
 import { PerspectiveCamera } from "../scene/Camera";
 import { DirectionalLight, PointLight, SpotLight } from "../scene/Light";
 import { Skybox } from "../scene/Skybox";
-import type { Geometry } from "../scene/Geometry";
+import {
+  createGeometryBindCache,
+  resetGeometryBindCache,
+  type Geometry,
+  type GeometryBindCache,
+} from "../scene/Geometry";
 import type { Material } from "../scene/Material";
 import { SceneBatcher, type RenderBatch } from "./SceneBatcher";
-import { ShadowMapManager } from "./ShadowMapManager";
+import { ShadowMapManager, type ShadowPassStats } from "./ShadowMapManager";
 
 interface GeometryPipelineVariant {
   vertexBuffers: GPUVertexBufferLayout[];
@@ -25,7 +30,10 @@ interface MaterialPipelineEntry {
   pipelineLayout: GPUPipelineLayout;
   colorFormat: GPUTextureFormat;
   depthFormat: GPUTextureFormat;
-  geometryPipelines: WeakMap<Geometry, GeometryPipelineVariant>;
+  geometryPipelines: WeakMap<
+    Geometry,
+    Map<number, GeometryPipelineVariant>
+  >;
 }
 
 const TRANSPARENT_BLEND_STATE: GPUBlendState = {
@@ -39,6 +47,54 @@ const TRANSPARENT_BLEND_STATE: GPUBlendState = {
     dstFactor: "one-minus-src-alpha",
     operation: "add",
   },
+};
+
+/**
+ * ForwardRenderer 最近一帧的 CPU 侧渲染统计。
+ * 该对象每帧复用同一引用，需要保存快照请展开复制；不包含 GPU timestamp-query 的实际执行耗时。
+ */
+export interface ForwardRenderStats {
+  opaqueBatches: number;
+  transparentBatches: number;
+  shadowBatches: number;
+  mainDrawCalls: number;
+  shadowDrawCalls: number;
+  drawCalls: number;
+  mainVertexBindCalls: number;
+  shadowVertexBindCalls: number;
+  vertexBindCalls: number;
+  mainIndexBindCalls: number;
+  shadowIndexBindCalls: number;
+  indexBindCalls: number;
+  mainPipelineSwitches: number;
+  shadowPipelineSwitches: number;
+  pipelineSwitches: number;
+  materialBindSwitches: number;
+  /** 整个 render() 的 CPU 墙钟耗时（ms）；首次渲染包含管线 / 绑定组创建 */
+  cpuRenderMs: number;
+  /** createCommandEncoder -> queue.submit 的 CPU 墙钟耗时（ms） */
+  cpuEncodeMs: number;
+}
+
+const EMPTY_FORWARD_RENDER_STATS: ForwardRenderStats = {
+  opaqueBatches: 0,
+  transparentBatches: 0,
+  shadowBatches: 0,
+  mainDrawCalls: 0,
+  shadowDrawCalls: 0,
+  drawCalls: 0,
+  mainVertexBindCalls: 0,
+  shadowVertexBindCalls: 0,
+  vertexBindCalls: 0,
+  mainIndexBindCalls: 0,
+  shadowIndexBindCalls: 0,
+  indexBindCalls: 0,
+  mainPipelineSwitches: 0,
+  shadowPipelineSwitches: 0,
+  pipelineSwitches: 0,
+  materialBindSwitches: 0,
+  cpuRenderMs: 0,
+  cpuEncodeMs: 0,
 };
 
 export class ForwardRenderer {
@@ -60,6 +116,13 @@ export class ForwardRenderer {
   public ambientIntensity = 0.12;
   public skybox: Skybox | null = null;
   public clearColor: GPUColorDict = { r: 0.08, g: 0.1, b: 0.14, a: 1.0 }; //屏幕清屏色
+  /** L2：是否对不透明批次按实际状态稳定排序；透明批次始终按相机深度排序。 */
+  public sortOpaqueBatches = true;
+
+  private readonly renderStats: ForwardRenderStats = {
+    ...EMPTY_FORWARD_RENDER_STATS,
+  };
+  private readonly mainBindCache: GeometryBindCache = createGeometryBindCache();
 
   private readonly frameUBO: UniformBuffer;
   private readonly pointLightStorage: DynamicStorageBuffer;
@@ -94,6 +157,11 @@ export class ForwardRenderer {
     Material,
     MaterialPipelineEntry
   >();
+
+  /** 最近一帧统计（reused per frame；需要保存请复制） */
+  public get stats(): Readonly<ForwardRenderStats> {
+    return this.renderStats;
+  }
 
   constructor(gpu: GPUContext) {
     this.gpu = gpu;
@@ -230,6 +298,10 @@ export class ForwardRenderer {
   }
 
   render(scene: Node3D, camera: PerspectiveCamera): void {
+    const renderStart = performance.now();
+    const stats = this.renderStats;
+    Object.assign(stats, EMPTY_FORWARD_RENDER_STATS);
+
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
 
@@ -246,9 +318,17 @@ export class ForwardRenderer {
       this.shadowManager.enabled,
       camera.viewMatrix,
     );
+    stats.opaqueBatches = opaqueBatches.length;
+    stats.transparentBatches = transparentBatches.length;
+    stats.shadowBatches = shadowBatches.length;
+
+    if (this.sortOpaqueBatches) {
+      this.orderOpaqueBatches(opaqueBatches);
+    }
 
     // M10/M11: 仅当影响阴影图的内容变化时更新时间相机/UBO并录制阴影 Pass
     let needsShadowRender = false;
+    let shadowPassStats: ShadowPassStats | null = null;
     if (this.shadowManager.enabled) {
       const direction = this.directionalLight.direction;
       const dirX = direction.at(0) ?? 0.5;
@@ -336,15 +416,20 @@ export class ForwardRenderer {
     );
     this.frameUBO.upload();
 
+    const encodeStart = performance.now();
     const encoder = this.device.createCommandEncoder();
 
     // Pass 1: 阴影深度通道（仅缓存失效时录制；否则直接复用现有深度图）
     if (needsShadowRender) {
-      this.shadowManager.renderPass(
+      shadowPassStats = this.shadowManager.renderPass(
         encoder,
         this.batcher.modelStorage,
         shadowBatches,
       );
+      stats.shadowDrawCalls = shadowPassStats.drawCalls;
+      stats.shadowVertexBindCalls = shadowPassStats.vertexBindCalls;
+      stats.shadowIndexBindCalls = shadowPassStats.indexBindCalls;
+      stats.shadowPipelineSwitches = shadowPassStats.pipelineSwitches;
     }
 
     // Pass 2: 主渲染通道
@@ -391,6 +476,17 @@ export class ForwardRenderer {
 
     pass.end();
     this.device.queue.submit([encoder.finish()]);
+
+    const renderEnd = performance.now();
+    stats.drawCalls = stats.mainDrawCalls + stats.shadowDrawCalls;
+    stats.vertexBindCalls =
+      stats.mainVertexBindCalls + stats.shadowVertexBindCalls;
+    stats.indexBindCalls =
+      stats.mainIndexBindCalls + stats.shadowIndexBindCalls;
+    stats.pipelineSwitches =
+      stats.mainPipelineSwitches + stats.shadowPipelineSwitches;
+    stats.cpuEncodeMs = renderEnd - encodeStart;
+    stats.cpuRenderMs = renderEnd - renderStart;
   }
 
   /**
@@ -465,28 +561,6 @@ export class ForwardRenderer {
       this.lastEnvViewRef = activeEnvView;
     }
 
-    if (
-      !this.frameBindGroup ||
-      this.lastPointBufferRef !== this.pointLightStorage.rawBuffer ||
-      this.lastSpotBufferRef !== this.spotLightStorage.rawBuffer
-    ) {
-      this.frameBindGroup = this.device.createBindGroup({
-        label: "ForwardRenderer @group(0) bindGroup",
-        layout: this.frameBindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.frameUBO.buffer } },
-          {
-            binding: 1,
-            resource: { buffer: this.pointLightStorage.rawBuffer },
-          },
-          { binding: 2, resource: this.shadowManager.depthView },
-          { binding: 3, resource: this.shadowManager.sampler },
-          { binding: 4, resource: { buffer: this.spotLightStorage.rawBuffer } },
-        ],
-      });
-      this.lastPointBufferRef = this.pointLightStorage.rawBuffer;
-      this.lastSpotBufferRef = this.spotLightStorage.rawBuffer;
-    }
   }
 
   /**
@@ -510,76 +584,143 @@ export class ForwardRenderer {
     return layout;
   }
 
+  private getOrCreatePipeline(
+    material: Material,
+    geometry: Geometry,
+  ): GPURenderPipeline {
+    const matLayout = material.getBindGroupLayout(this.device);
+    const pipelineLayout = this.getOrCreatePipelineLayout(matLayout);
+    const shaderCode = material.getShaderCode();
+    const vertexBuffers = geometry.getVertexBufferLayouts();
+
+    let materialEntry = this.materialPipelineCache.get(material);
+    if (
+      !materialEntry ||
+      materialEntry.shaderCode !== shaderCode ||
+      materialEntry.cullMode !== material.cullMode ||
+      materialEntry.depthWriteEnabled !== material.depthWriteEnabled ||
+      materialEntry.depthCompare !== material.depthCompare ||
+      materialEntry.transparent !== material.transparent ||
+      materialEntry.pipelineLayout !== pipelineLayout ||
+      materialEntry.colorFormat !== this.gpu.format ||
+      materialEntry.depthFormat !== this.gpu.depthFormat
+    ) {
+      materialEntry = {
+        shaderCode,
+        cullMode: material.cullMode,
+        depthWriteEnabled: material.depthWriteEnabled,
+        depthCompare: material.depthCompare,
+        transparent: material.transparent,
+        pipelineLayout,
+        colorFormat: this.gpu.format,
+        depthFormat: this.gpu.depthFormat,
+        geometryPipelines: new WeakMap<
+          Geometry,
+          Map<number, GeometryPipelineVariant>
+        >(),
+      };
+      this.materialPipelineCache.set(material, materialEntry);
+    }
+
+    let geometryVariants = materialEntry.geometryPipelines.get(geometry);
+    if (!geometryVariants) {
+      geometryVariants = new Map<number, GeometryPipelineVariant>();
+      materialEntry.geometryPipelines.set(geometry, geometryVariants);
+    }
+    const featureKey = material.getPipelineFeatureKey();
+    let geometryEntry = geometryVariants.get(featureKey);
+    if (!geometryEntry || geometryEntry.vertexBuffers !== vertexBuffers) {
+      const pipeline = this.pipelineCache.getRenderPipeline({
+        label: material.name || "ForwardPipeline",
+        layout: pipelineLayout,
+        shaderCode,
+        vertexBuffers,
+        colorFormat: this.gpu.format,
+        depthFormat: this.gpu.depthFormat,
+        cullMode: material.cullMode,
+        depthWriteEnabled: material.depthWriteEnabled,
+        depthCompare: material.depthCompare,
+        blend: material.transparent ? TRANSPARENT_BLEND_STATE : undefined,
+        fragmentConstants: material.getPipelineConstants(),
+      });
+      geometryEntry = { vertexBuffers, pipeline };
+      geometryVariants.set(featureKey, geometryEntry);
+    }
+    return geometryEntry.pipeline;
+  }
+
+  /**
+   * L2：按实际解析出的管线、Geometry、材质绑定组做稳定排序。
+   * 同一管线内先按 Geometry 分组（便于复用顶点 / 索引绑定），再按材质绑定组相邻；
+   * 相同时保持首次出现的相对顺序。透明批次不做此排序，仍按深度顺序绘制。
+   */
+  private orderOpaqueBatches(batches: RenderBatch[]): void {
+    if (batches.length < 2) return;
+    const pipelineRanks = new Map<GPURenderPipeline, number>();
+    const geometryRanks = new Map<Geometry, number>();
+    const materialRanks = new Map<GPUBindGroup, number>();
+    const entries = batches.map((batch) => {
+      const pipeline = this.getOrCreatePipeline(batch.material, batch.geometry);
+      const materialBindGroup = batch.material.getBindGroup(this.device);
+      let pipelineRank = pipelineRanks.get(pipeline);
+      if (pipelineRank === undefined) {
+        pipelineRank = pipelineRanks.size;
+        pipelineRanks.set(pipeline, pipelineRank);
+      }
+      let geometryRank = geometryRanks.get(batch.geometry);
+      if (geometryRank === undefined) {
+        geometryRank = geometryRanks.size;
+        geometryRanks.set(batch.geometry, geometryRank);
+      }
+      let materialRank = materialRanks.get(materialBindGroup);
+      if (materialRank === undefined) {
+        materialRank = materialRanks.size;
+        materialRanks.set(materialBindGroup, materialRank);
+      }
+      return { batch, pipelineRank, geometryRank, materialRank };
+    });
+    entries.sort(
+      (a, b) =>
+        a.pipelineRank - b.pipelineRank ||
+        a.geometryRank - b.geometryRank ||
+        a.materialRank - b.materialRank,
+    );
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries.at(i);
+      if (entry) batches[i] = entry.batch;
+    }
+  }
+
   private drawBatchList(
     pass: GPURenderPassEncoder,
     batches: RenderBatch[],
   ): void {
     let lastPipeline: GPURenderPipeline | null = null;
     let lastMaterialBindGroup: GPUBindGroup | null = null;
+    const bindStats = { vertexBindCalls: 0, indexBindCalls: 0 };
+    resetGeometryBindCache(this.mainBindCache);
 
     for (const batch of batches) {
       const { geometry, material, firstInstance, instanceCount } = batch;
-      const matLayout = material.getBindGroupLayout(this.device);
-      const pipelineLayout = this.getOrCreatePipelineLayout(matLayout);
-      const shaderCode = material.getShaderCode();
-      const vertexBuffers = geometry.getVertexBufferLayouts();
-
-      let materialEntry = this.materialPipelineCache.get(material);
-      if (
-        !materialEntry ||
-        materialEntry.shaderCode !== shaderCode ||
-        materialEntry.cullMode !== material.cullMode ||
-        materialEntry.depthWriteEnabled !== material.depthWriteEnabled ||
-        materialEntry.depthCompare !== material.depthCompare ||
-        materialEntry.transparent !== material.transparent ||
-        materialEntry.pipelineLayout !== pipelineLayout ||
-        materialEntry.colorFormat !== this.gpu.format ||
-        materialEntry.depthFormat !== this.gpu.depthFormat
-      ) {
-        materialEntry = {
-          shaderCode,
-          cullMode: material.cullMode,
-          depthWriteEnabled: material.depthWriteEnabled,
-          depthCompare: material.depthCompare,
-          transparent: material.transparent,
-          pipelineLayout,
-          colorFormat: this.gpu.format,
-          depthFormat: this.gpu.depthFormat,
-          geometryPipelines: new WeakMap<Geometry, GeometryPipelineVariant>(),
-        };
-        this.materialPipelineCache.set(material, materialEntry);
-      }
-
-      let geometryEntry = materialEntry.geometryPipelines.get(geometry);
-      if (!geometryEntry || geometryEntry.vertexBuffers !== vertexBuffers) {
-        const pipeline = this.pipelineCache.getRenderPipeline({
-          label: material.name || "ForwardPipeline",
-          layout: pipelineLayout,
-          shaderCode,
-          vertexBuffers,
-          colorFormat: this.gpu.format,
-          depthFormat: this.gpu.depthFormat,
-          cullMode: material.cullMode,
-          depthWriteEnabled: material.depthWriteEnabled,
-          depthCompare: material.depthCompare,
-          blend: material.transparent ? TRANSPARENT_BLEND_STATE : undefined,
-        });
-        geometryEntry = { vertexBuffers, pipeline };
-        materialEntry.geometryPipelines.set(geometry, geometryEntry);
-      }
-      const pipeline = geometryEntry.pipeline;
+      const pipeline = this.getOrCreatePipeline(material, geometry);
       if (pipeline !== lastPipeline) {
         pass.setPipeline(pipeline);
         lastPipeline = pipeline;
+        this.renderStats.mainPipelineSwitches++;
       }
       const matBindGroup = material.getBindGroup(this.device);
       if (matBindGroup !== lastMaterialBindGroup) {
         pass.setBindGroup(1, matBindGroup);
         lastMaterialBindGroup = matBindGroup;
+        this.renderStats.materialBindSwitches++;
       }
-      geometry.bind(pass);
+      geometry.bind(pass, this.mainBindCache, bindStats);
       geometry.draw(pass, instanceCount, firstInstance);
+      this.renderStats.mainDrawCalls++;
     }
+
+    this.renderStats.mainVertexBindCalls += bindStats.vertexBindCalls;
+    this.renderStats.mainIndexBindCalls += bindStats.indexBindCalls;
   }
 
   destroy(): void {

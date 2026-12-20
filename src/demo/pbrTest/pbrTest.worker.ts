@@ -25,6 +25,12 @@ import helmetUrl from "../../../public/models/DamagedHelmet.glb?url";
 
 const MODEL_SIZE = 2.2;
 
+import {
+  installWorkerErrorReporting,
+  reportWorkerError,
+} from "../workerErrorReporting";
+installWorkerErrorReporting("pbrTest.worker");
+
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
 let controls: OrbitControls | null = null;
@@ -70,7 +76,7 @@ async function replaceHeroModel(buffer: ArrayBuffer): Promise<void> {
     activeScene.add(fittedModel);
     currentModelRoot = fittedModel;
   } catch (err) {
-    console.error("加载或解析本地 .glb 模型失败:", err);
+    reportWorkerError(err, "glb-load");
   }
 }
 

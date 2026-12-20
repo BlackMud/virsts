@@ -8,6 +8,9 @@ import { Geometry } from "../../scene/Geometry";
 import { BasicMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 
+import { installWorkerErrorReporting } from "../workerErrorReporting";
+installWorkerErrorReporting("onlyMesh.worker");
+
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
 

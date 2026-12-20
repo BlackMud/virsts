@@ -34,6 +34,9 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
+import { installWorkerErrorReporting } from "../workerErrorReporting";
+installWorkerErrorReporting("pureCoreCube.worker");
+
 let gpu: GPUContext | null = null;
 
 // 用来接收主线程发送的时间信息

@@ -48,11 +48,98 @@ function showGPUDeviceLostOverlay(data: {
     `⚠ WebGPU 设备丢失\n${where}${data.reason ?? "unknown"}: ${data.message ?? "未知错误"}\n\n请刷新页面重试。`;
 }
 
+function formatErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name || "未知错误";
+  if (typeof error === "string") return error || "未知错误";
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
+}
+
+let toastContainer: HTMLElement | null = null;
+let lastToastMessage = "";
+let lastToastAt = 0;
+
+/** 轻量非阻塞提示：用于 worker 运行错误 / 模型文件读取失败等 */
+function showToast(message: string, kind: "error" | "info" = "error"): void {
+  const now = performance.now();
+  if (message === lastToastMessage && now - lastToastAt < 1000) return;
+  lastToastMessage = message;
+  lastToastAt = now;
+
+  if (!toastContainer) {
+    toastContainer = document.createElement("div");
+    toastContainer.id = "app-toast-container";
+    Object.assign(toastContainer.style, {
+      position: "fixed",
+      left: "50%",
+      bottom: "24px",
+      transform: "translateX(-50%)",
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      gap: "8px",
+      zIndex: "1100",
+      maxWidth: "min(92vw, 720px)",
+      pointerEvents: "none",
+    });
+    document.body.appendChild(toastContainer);
+  }
+  while (toastContainer.children.length >= 3) {
+    toastContainer.firstElementChild?.remove();
+  }
+
+  const toast = document.createElement("div");
+  toast.className = `app-toast app-toast-${kind}`;
+  toast.setAttribute("role", kind === "error" ? "alert" : "status");
+  Object.assign(toast.style, {
+    padding: "10px 14px",
+    borderRadius: "8px",
+    border:
+      kind === "error"
+        ? "1px solid rgba(255, 120, 120, 0.5)"
+        : "1px solid rgba(255, 255, 255, 0.2)",
+    background:
+      kind === "error"
+        ? "rgba(100, 24, 24, 0.94)"
+        : "rgba(20, 26, 36, 0.94)",
+    color: "#fff",
+    font: "14px/1.55 system-ui, sans-serif",
+    boxShadow: "0 6px 20px rgba(0, 0, 0, 0.3)",
+    textAlign: "left",
+    whiteSpace: "pre-wrap",
+    wordBreak: "break-word",
+  });
+  toast.textContent = message;
+  toastContainer.appendChild(toast);
+  window.setTimeout(() => toast.remove(), kind === "error" ? 8000 : 4000);
+}
+
 worker.addEventListener("message", (event: MessageEvent) => {
   const data = event.data;
   if (data?.type === "gpu-error" && data.kind === "device-lost") {
     showGPUDeviceLostOverlay(data);
+  } else if (data?.type === "app-error") {
+    const source = typeof data.source === "string" ? data.source : "worker";
+    const message =
+      typeof data.message === "string" ? data.message : "未知错误";
+    const prefix = source.includes("glb") ? "模型加载失败" : "渲染线程错误";
+    showToast(`${prefix}：${message}`);
   }
+});
+
+worker.addEventListener("error", (event: ErrorEvent) => {
+  const detail = event.message || "未知错误";
+  const location = event.filename
+    ? ` (${event.filename}:${event.lineno}:${event.colno})`
+    : "";
+  showToast(`渲染线程运行失败：${detail}${location}`);
+});
+
+worker.addEventListener("messageerror", () => {
+  showToast("渲染线程消息反序列化失败，请刷新页面重试。");
 });
 
 const dpr = window.devicePixelRatio || 1;
@@ -87,18 +174,56 @@ canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
 // -1: 未按下, 0: 左键旋转, 2: 右键平移
 let dragButton = -1;
+let dragPointerId: number | null = null;
+
+function releaseDrag(pointerId?: number): void {
+  if (
+    pointerId !== undefined &&
+    dragPointerId !== null &&
+    pointerId !== dragPointerId
+  ) {
+    return;
+  }
+  dragButton = -1;
+  const capturedPointerId = dragPointerId;
+  dragPointerId = null;
+  if (capturedPointerId !== null) {
+    try {
+      if (canvas?.hasPointerCapture(capturedPointerId)) {
+        canvas.releasePointerCapture(capturedPointerId);
+      }
+    } catch (error) {
+      console.warn("释放指针捕获失败:", error);
+    }
+  }
+}
+
 canvas.addEventListener("pointerdown", (e) => {
   if (e.button === 0 || e.button === 2) {
     dragButton = e.button;
-    canvas.setPointerCapture(e.pointerId);
+    dragPointerId = e.pointerId;
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch (error) {
+      console.warn("设置指针捕获失败:", error);
+    }
   }
 });
 
 canvas.addEventListener("pointerup", (e) => {
-  if (e.button === dragButton) {
-    dragButton = -1;
-    canvas.releasePointerCapture(e.pointerId);
-  }
+  releaseDrag(e.pointerId);
+});
+
+canvas.addEventListener("pointercancel", (e) => {
+  releaseDrag(e.pointerId);
+});
+
+canvas.addEventListener("lostpointercapture", (e) => {
+  releaseDrag(e.pointerId);
+});
+
+window.addEventListener("blur", () => {
+  releaseDrag();
 });
 
 canvas.addEventListener("pointermove", (e) => {
@@ -149,7 +274,13 @@ openBtn.addEventListener("click", () => {
   input.accept = ".glb";
   input.onchange = async () => {
     const file = input.files?.item(0);
-    if (file) sendGLBToWorker(await file.arrayBuffer());
+    if (!file) return;
+    try {
+      sendGLBToWorker(await file.arrayBuffer());
+    } catch (error) {
+      console.error("读取或发送本地 .glb 文件失败:", error);
+      showToast(`读取或发送本地模型文件失败：${formatErrorMessage(error)}`);
+    }
   };
   input.click();
 });
@@ -162,8 +293,11 @@ window.addEventListener("dragover", (e) => {
 window.addEventListener("drop", async (e) => {
   e.preventDefault();
   const file = e.dataTransfer?.files.item(0);
-  if (file && file.name.toLowerCase().endsWith(".glb")) {
-    const buffer = await file.arrayBuffer();
-    sendGLBToWorker(buffer);
+  if (!file || !file.name.toLowerCase().endsWith(".glb")) return;
+  try {
+    sendGLBToWorker(await file.arrayBuffer());
+  } catch (error) {
+    console.error("读取或发送拖入的 .glb 文件失败:", error);
+    showToast(`读取或发送本地模型文件失败：${formatErrorMessage(error)}`);
   }
 });

@@ -24,6 +24,8 @@ export interface PipelineConfig {
   shaderCode: string;
   vertexEntry?: string;
   fragmentEntry?: string;
+  /** 片段着色器 WGSL pipeline-overridable constants（override 名称 -> 数值） */
+  fragmentConstants?: Record<string, number>;
   vertexBuffers?: GPUVertexBufferLayout[];
   colorFormat?: GPUTextureFormat;
   depthFormat?: GPUTextureFormat;
@@ -79,6 +81,12 @@ export class PipelineCache {
   // 获取或创建 RenderPipeline
   getRenderPipeline(config: PipelineConfig): GPURenderPipeline {
     const shaderModule = this.getShaderModule(config.shaderCode, config.label);
+    // 对象 key 顺序不应影响缓存命中，按名称排序后一并纳入配置指纹。
+    const fragmentConstants = config.fragmentConstants
+      ? Object.entries(config.fragmentConstants).sort(([a], [b]) =>
+          a < b ? -1 : a > b ? 1 : 0,
+        )
+      : undefined;
 
     // 生成轻量配置指纹作为缓存 Key：
     // shader / layout 使用对象身份对应的数值 ID（不含整段 WGSL 源码），
@@ -88,6 +96,7 @@ export class PipelineCache {
       layout: this.getLayoutId(config.layout),
       vs: config.vertexEntry ?? "vs_main",
       fs: config.fragmentEntry ?? "fs_main",
+      fragmentConstants,
       buffers: config.vertexBuffers,
       colorFormat: config.colorFormat,
       depthFormat: config.depthFormat,
@@ -115,6 +124,9 @@ export class PipelineCache {
             fragment: {
               module: shaderModule,
               entryPoint: config.fragmentEntry,
+              ...(config.fragmentConstants
+                ? { constants: config.fragmentConstants }
+                : {}),
               targets: [
                 {
                   format: config.colorFormat,

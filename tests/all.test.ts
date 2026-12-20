@@ -8,3 +8,6 @@ import "./material.test.ts";
 import "./gltf-texture-ownership.test.ts";
 import "./gltf-loader.test.ts";
 import "./frustum.test.ts";
+import "./renderer-stats.test.ts";
+import "./worker-error-reporting.test.ts";
+import "./material-specialization.test.ts";

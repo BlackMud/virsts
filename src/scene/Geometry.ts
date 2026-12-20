@@ -57,12 +57,43 @@ export interface VertexAttributeEntry {
   layout: GPUVertexBufferLayout;
 }
 
+/**
+ * 一个 RenderPass 内的顶点 / 索引绑定缓存。GPURenderPassEncoder 的绑定状态在
+ * 新 RenderPass 开始时重置，因此调用方必须在每个 Pass 开始前 reset。
+ */
+export interface GeometryBindCache {
+  readonly vertexBuffers: Array<GPUBuffer | null>;
+  indexBuffer: GPUBuffer | null;
+  indexFormat: GPUIndexFormat | null;
+}
+
+export interface GeometryBindStats {
+  vertexBindCalls: number;
+  indexBindCalls: number;
+}
+
+export function createGeometryBindCache(): GeometryBindCache {
+  return {
+    vertexBuffers: [],
+    indexBuffer: null,
+    indexFormat: null,
+  };
+}
+
+export function resetGeometryBindCache(cache: GeometryBindCache): void {
+  cache.vertexBuffers.length = 0;
+  cache.indexBuffer = null;
+  cache.indexFormat = null;
+}
+
 export class Geometry {
   private readonly device: GPUDevice;
   private readonly attributes = new Map<vertexName, VertexAttributeEntry>();
   private indexBuffer: IIndexBuffer | null = null;
   private cachedLayouts: GPUVertexBufferLayout[] = [];
   private isLayoutDirty = true;
+  private positionLayoutAttr: VertexAttributeEntry | null = null;
+  private positionLayoutCache: GPUVertexBufferLayout[] = [];
 
   // 保存cpu侧的顶点数据，通常用于存储外部加载的模型顶点位置信息
   private positionData: Float32Array | null = null;
@@ -273,18 +304,88 @@ export class Geometry {
   }
 
   /**
+   * 仅含 position 的顶点缓冲布局（供阴影深度 Pass 使用）。
+   * 返回的数组固定把 position 作为 vertex buffer slot 0 的布局描述，
+   * 与 bindPosition() 绑定到 slot 0 的行为对应。
+   */
+  getPositionVertexBufferLayouts(): GPUVertexBufferLayout[] {
+    const attr = this.attributes.get("position");
+    if (!attr) {
+      this.positionLayoutAttr = null;
+      this.positionLayoutCache.length = 0;
+      return this.positionLayoutCache;
+    }
+    if (this.positionLayoutAttr !== attr) {
+      this.positionLayoutAttr = attr;
+      this.positionLayoutCache = [attr.layout];
+    }
+    return this.positionLayoutCache;
+  }
+
+  /**
    * 在 RenderPass 中自动绑定所有属性槽位与索引缓冲
    * @param - 传入要绑定的渲染通道命令编码器
+   * @param cache - 可选的当前 Pass 绑定缓存；命中时跳过重复 setVertexBuffer / setIndexBuffer
+   * @param stats - 可选的调用计数对象（记录实际发出的绑定调用）
    */
-  bind(pass: GPURenderPassEncoder): void {
+  bind(
+    pass: GPURenderPassEncoder,
+    cache?: GeometryBindCache,
+    stats?: GeometryBindStats,
+  ): void {
     for (const attr of this.attributes.values()) {
-      pass.setVertexBuffer(attr.slot, attr.buffer.rawBuffer);
+      const rawBuffer = attr.buffer.rawBuffer;
+      if (cache && cache.vertexBuffers[attr.slot] === rawBuffer) continue;
+      pass.setVertexBuffer(attr.slot, rawBuffer);
+      if (cache) cache.vertexBuffers[attr.slot] = rawBuffer;
+      if (stats) stats.vertexBindCalls++;
     }
+    this.bindIndexBuffer(pass, cache, stats);
+  }
+
+  /**
+   * 阴影深度 Pass 专用：只绑定 position（按 position-only layout 处理为 slot 0）与索引缓冲。
+   */
+  bindPosition(
+    pass: GPURenderPassEncoder,
+    cache?: GeometryBindCache,
+    stats?: GeometryBindStats,
+  ): void {
+    const attr = this.attributes.get("position");
+    if (!attr) return;
+    const rawBuffer = attr.buffer.rawBuffer;
+    if (!cache || cache.vertexBuffers[0] !== rawBuffer) {
+      pass.setVertexBuffer(0, rawBuffer);
+      if (cache) cache.vertexBuffers[0] = rawBuffer;
+      if (stats) stats.vertexBindCalls++;
+    }
+    this.bindIndexBuffer(pass, cache, stats);
+  }
+
+  private bindIndexBuffer(
+    pass: GPURenderPassEncoder,
+    cache?: GeometryBindCache,
+    stats?: GeometryBindStats,
+  ): void {
     if (this.indexBuffer) {
+      const rawBuffer = this.indexBuffer.rawBuffer;
+      const format = this.indexBuffer.indexFormat;
+      if (
+        cache &&
+        cache.indexBuffer === rawBuffer &&
+        cache.indexFormat === format
+      ) {
+        return;
+      }
       pass.setIndexBuffer(
-        this.indexBuffer.rawBuffer,
-        this.indexBuffer.indexFormat,
+        rawBuffer,
+        format,
       );
+      if (cache) {
+        cache.indexBuffer = rawBuffer;
+        cache.indexFormat = format;
+      }
+      if (stats) stats.indexBindCalls++;
     }
   }
 

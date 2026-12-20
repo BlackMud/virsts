@@ -8,6 +8,9 @@ import { Mesh } from "../scene/Mesh";
 import { ForwardRenderer } from "../renderer/ForwardRenderers";
 import { OrbitControls } from "../controls/OrbitControls";
 
+import { installWorkerErrorReporting } from "./workerErrorReporting";
+installWorkerErrorReporting("robotArm.worker");
+
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
 let controls: OrbitControls | null = null;

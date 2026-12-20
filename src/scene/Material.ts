@@ -176,6 +176,19 @@ export abstract class Material {
     return this;
   }
 
+  /** 管线特化位掩码：仅包含编译期可确定的材质特性（标准材质：bit0 = hasBaseMap）。 */
+  public getPipelineFeatureKey(): number {
+    return this.map ? 1 : 0;
+  }
+
+  /**
+   * 传给 PipelineCache 的 WGSL override 常量（fragment 阶段）。
+   * 标准材质使用 hasBaseMap；PBRMaterial 覆盖为五张贴图存在性。
+   */
+  public getPipelineConstants(): Record<string, number> {
+    return { hasBaseMap: this.map ? 1 : 0 };
+  }
+
   /** 只标记 uniform 参数脏，可在下次 getBindGroup 时只重写 UBO */
   protected markUniformDirty(): void {
     this.uniformDirty = true;
@@ -638,6 +651,27 @@ export class PBRMaterial extends Material {
   setOcclusionMap(texture: Texture2D | null): this {
     this.occlusionMap = texture;
     return this;
+  }
+
+  public override getPipelineFeatureKey(): number {
+    return (
+      (this.map ? 1 : 0) |
+      (this._metallicRoughnessMap ? 2 : 0) |
+      (this._normalMap ? 4 : 0) |
+      (this._emissiveMap ? 8 : 0) |
+      (this._occlusionMap ? 16 : 0)
+    );
+  }
+
+  public override getPipelineConstants(): Record<string, number> {
+    const key = this.getPipelineFeatureKey();
+    return {
+      hasBaseMap: key & 1 ? 1 : 0,
+      hasMetallicRoughnessMap: key & 2 ? 1 : 0,
+      hasNormalMap: key & 4 ? 1 : 0,
+      hasEmissiveMap: key & 8 ? 1 : 0,
+      hasOcclusionMap: key & 16 ? 1 : 0,
+    };
   }
 
   getShaderCode(): string {

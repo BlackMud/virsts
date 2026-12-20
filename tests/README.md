@@ -12,7 +12,7 @@ npm test
 - 自定义 `wgsl-raw` 插件把 `.wgsl?raw` 按文本模块处理，与 Vite 语义一致；
 - 测试使用 [fake-gpu.ts](./helpers/fake-gpu.ts) 的假 GPUDevice（Buffer / Texture / Sampler / BindGroup / 最小 RenderPass / `device.lost`），不需要浏览器或真实 GPU。
 
-## 当前覆盖（29 tests）
+## 当前覆盖（38 tests）
 
 - `geometry.test.ts`：setAttribute / setIndex / VertexBuffer 校验、Geometry.boundingBox、Box3 fast/precise
 - `buffers.test.ts`：Uint16 索引 4 字节对齐、动态缓冲脏区间 / 扩容重传 / 写入长度校验
@@ -23,6 +23,21 @@ npm test
 - `gltf-texture-ownership.test.ts`：Material.adoptTextures 引用计数、GLTF 共享贴图随场景 dispose 释放、失败清理
 - `gltf-loader.test.ts`：GLB 边界错误、sampler / image.uri / alphaMode、node.matrix 旋转分解
 - `frustum.test.ts`：视锥体 AABB 相交
+- `renderer-stats.test.ts`：ForwardRenderer 每帧统计基线 / 静态阴影跳过、L2 不透明批次排序减少 pipeline switch、每 Pass 绑定缓存减少 vertex/index bind、L3 阴影 position-only（假 GPU RenderPass 命令录制）
+- `worker-error-reporting.test.ts`：worker `unhandledrejection` → `{type:"app-error", source, message}`、`reportWorkerError` 与 Error/string/plain-object 格式化
+- `material-specialization.test.ts`：Basic/Lambert/Phong 与 PBR 的贴图 featureKey / override constants、PipelineCache `fragmentConstants` 纳入 key 与规范化、ForwardRenderer 按 map 组合缓存与切回复用管线变体
+
+## 真实 GPU 回归（可选）
+
+```bash
+npm run test:gpu
+# GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" npm run test:gpu
+```
+
+- 场景与基准说明见 [gpu/README.md](./gpu/README.md)；
+- 四个场景：`renderer`（统计/阴影缓存/L2/L3/L4）、`gltf`（真实头盔 + dispose 贴图释放）、`ui`（pointer/worker/toast DOM 回归）、`benchmark`（多实例/多批次/透明场景 + 排序 A/B）；
+- 需要带可用 WebGPU 的 Chromium 浏览器；本机 Windows Edge 已验证，Linux CI runner 可能需要额外 Vulkan/软件 WebGPU 配置；
+- 失败检查或 validation/uncaptured error 会让命令以非 0 退出；目前尚未包含截图对比与 GPU timestamp-query。
 
 ## 尚未自动化
 

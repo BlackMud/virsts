@@ -78,6 +78,13 @@ var occlusionSampler: sampler;
 @group(2) @binding(0)
 var<storage, read> objects: array<ObjectMatrices>;
 
+// 编译期特化：由 Material.getPipelineConstants() -> PipelineCache.fragmentConstants 传入
+override hasBaseMap: u32 = 1u;
+override hasMetallicRoughnessMap: u32 = 1u;
+override hasNormalMap: u32 = 1u;
+override hasEmissiveMap: u32 = 1u;
+override hasOcclusionMap: u32 = 1u;
+
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -251,20 +258,30 @@ fn wpLinearToSrgb(color: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let baseSample = textureSample(baseMap, baseSampler, in.uv) * mat.baseColor * in.instanceColor;
+    var baseSample = mat.baseColor * in.instanceColor;
+    if (hasBaseMap != 0u) {
+        baseSample = textureSample(baseMap, baseSampler, in.uv) * mat.baseColor * in.instanceColor;
+    }
     let albedo = baseSample.rgb; //基础底色
     if (mat.alphaParams.x > 0.0 && baseSample.a < mat.alphaParams.x) {
         discard;
     }
 
     // glTF 规范：G 通道为粗糙度，B 通道为金属度
-    let mrSample = textureSample(metallicRoughnessMap, metallicRoughnessSampler, in.uv);
-    let roughness = clamp(mrSample.g * mat.pbrFactors.y, 0.04, 1.0);
-    let metallic = clamp(mrSample.b * mat.pbrFactors.x, 0.0, 1.0);
+    var roughness = clamp(mat.pbrFactors.y, 0.04, 1.0);
+    var metallic = clamp(mat.pbrFactors.x, 0.0, 1.0);
+    if (hasMetallicRoughnessMap != 0u) {
+        let mrSample = textureSample(metallicRoughnessMap, metallicRoughnessSampler, in.uv);
+        roughness = clamp(mrSample.g * mat.pbrFactors.y, 0.04, 1.0);
+        metallic = clamp(mrSample.b * mat.pbrFactors.x, 0.0, 1.0);
+    }
 
     // 应用法线凹凸贴图
     let geomN = normalize(in.worldNormal);
-    let N = perturbNormal(geomN, in.worldPos, in.uv, mat.pbrFactors.z);
+    var N = geomN;
+    if (hasNormalMap != 0u) {
+        N = perturbNormal(geomN, in.worldPos, in.uv, mat.pbrFactors.z);
+    }
     let V = normalize(frame.cameraPosAndLightCount.xyz - in.worldPos);
 
     // 基础反射率 F0（非金属默认 0.04，金属直接使用自身反照率颜色）
@@ -278,11 +295,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // var Lo = ambientDiffuse + ambientSpecular;
 
     // 环境遮蔽：R 通道为遮蔽值，1 表示无遮蔽；只作用于环境光 / IBL，不影响直接光
-    let occlusion = mix(
-        1.0,
-        textureSample(occlusionMap, occlusionSampler, in.uv).r,
-        mat.pbrFactors.w,
-    );
+    var occlusion = 1.0;
+    if (hasOcclusionMap != 0u) {
+        occlusion = mix(
+            1.0,
+            textureSample(occlusionMap, occlusionSampler, in.uv).r,
+            mat.pbrFactors.w,
+        );
+    }
 
     // 1. 基于立方体天空盒的 IBL 环境光照（漫反射采最高模糊层，镜面反射按 roughness 采样对应 Mipmap！）
     let NdotV = max(dot(N, V), 0.0);
@@ -346,10 +366,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // 4. 自发光贴图累加
-    let emissive = textureSample(emissiveMap, emissiveSampler, in.uv).rgb * mat.emissiveFactor.xyz;
+    var emissive = mat.emissiveFactor.xyz;
+    if (hasEmissiveMap != 0u) {
+        emissive = textureSample(emissiveMap, emissiveSampler, in.uv).rgb * mat.emissiveFactor.xyz;
+    }
     var finalColor = Lo + emissive;
 
-    // 线性 HDR 光照 → ACES Filmic 色调映射 → sRGB OETF（共享 presentation chunk）
+    // 线性 HDR 光照 → ACES Filmic 色调映射 → sRGB OETF（本文件自包含）
     finalColor = wpLinearToSrgb(wpAcesFilmic(finalColor));
 
     return vec4<f32>(finalColor, baseSample.a);

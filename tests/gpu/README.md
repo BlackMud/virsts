@@ -1,0 +1,61 @@
+# 真实 WebGPU 回归（可选）
+
+```bash
+npm run test:gpu
+# 只跑部分场景
+npm run test:gpu -- renderer gltf
+# 指定浏览器（默认自动探测 Edge / Chrome）
+GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" npm run test:gpu
+```
+
+运行器：[run-gpu-tests.mjs](./run-gpu-tests.mjs)。
+它用 esbuild 打包 [scenarios/](./scenarios) 下的每个 `.ts`，通过本地 HTTP 服务 + 无头浏览器运行，场景把 checks 与 data POST 回 runner。任一检查失败或出现 `error` 状态时退出码非 0。
+
+## 场景
+
+| 场景 | 覆盖 |
+| :--- | :--- |
+| `renderer` | 7 个材质/贴图变体真实渲染、L4 `override` 特化与运行期贴图切换、L3 position-only 阴影与静态缓存、L2/绑定缓存（同 Geometry 7 个 draw 仅 3 次 vertex bind）、`renderer.stats` 汇总、无 validation/uncaptured error |
+| `gltf` | 真实 `DamagedHelmet.glb` 加载、fitModelToSize、两帧渲染、静态阴影跳过、`scene.dispose()` 触发 Material.adoptTextures → Texture2D.destroy（本次 5 张贴图）、无 error |
+| `ui` | 真实浏览器 DOM + FakeWorker 动态导入 `main.ts`：pointerdown/move/cancel 与 right pan/lostpointercapture 复位、worker error/messageerror/app-error toast、拖入 .glb、File.arrayBuffer 失败 toast、GPU device-lost 浮层 |
+| `benchmark` | 64 个共享 Geometry+Material 实例 + 12 个不同批组合的不透明物体 + 6 个透明物体；关视锥剔除；预热 4 帧后测 30 帧，并做 `sortOpaqueBatches` on/off A/B；输出 `renderer.stats` 中位数 |
+
+## 示例基准输出（仅参考，硬件/浏览器版本相关）
+
+2026-12-20，Windows Edge headless（Intel GPU）本机一次运行：
+
+```json
+{
+  "sorted": {
+    "medianCpuRenderMs": 0.6,
+    "medianCpuEncodeMs": 0.2,
+    "opaqueBatches": 13,
+    "transparentBatches": 6,
+    "shadowBatches": 13,
+    "mainDrawCalls": 19,
+    "shadowDrawCalls": 0,
+    "mainVertexBindCalls": 12,
+    "mainIndexBindCalls": 4,
+    "mainPipelineSwitches": 2,
+    "materialBindSwitches": 19
+  },
+  "unsorted": {
+    "medianCpuRenderMs": 0.4,
+    "mainVertexBindCalls": 39,
+    "mainIndexBindCalls": 13,
+    "materialBindSwitches": 11
+  }
+}
+```
+
+解读：
+
+- 稳态静态场景阴影缓存命中（`shadowDrawCalls=0`）；`shadowBatches=13` 为待绘制批次数。
+- L2 排序 + 绑定缓存把 main vertex/index bind 从 **39/13 降到 12/4**（含 skybox 后透明路径单独 reset 的 3/1），但按 Geometry 分组使 `materialBindSwitches` 从 11 增到 19——这是用更多材质绑定组切换换更少的顶点/索引绑定。
+- `cpuRenderMs` / `cpuEncodeMs` 是 CPU 墙钟中位数，不是 GPU timestamp-query；该合成场景很小，headless 计时噪声较大，**不要把它当作速度阈值或单次排序收益的证明**，只作为后续优化的可重复基线。
+
+## 尚未覆盖
+
+- 截图 / 像素级视觉回归（颜色管线、阴影 bias 调参、透明排序外观）；
+- GPU `timestamp-query` 真实 Pass 耗时（待接入）；
+- CI 中运行（需要带可用 WebGPU 的 runner；本地 Windows + Edge 已验证）。

@@ -13,6 +13,12 @@ import helmetUrl from "../../../public/models/DamagedHelmet.glb?url";
 import { fitModelToSize } from "../../scene/BoundingBox";
 import { Skybox } from "../../scene/Skybox";
 
+import {
+  installWorkerErrorReporting,
+  reportWorkerError,
+} from "../workerErrorReporting";
+installWorkerErrorReporting("gltfTest.worker");
+
 let gpu: GPUContext | null = null;
 let camera: PerspectiveCamera | null = null;
 let controls: OrbitControls | null = null;
@@ -60,7 +66,7 @@ async function replaceModelFromBuffer(buffer: ArrayBuffer): Promise<void> {
     activeScene.add(fittedModel);
     currentModelRoot = fittedModel;
   } catch (err) {
-    console.error("加载或解析本地 .glb 模型失败:", err);
+    reportWorkerError(err, "glb-load");
   }
 }
 

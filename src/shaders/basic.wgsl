@@ -26,6 +26,9 @@ var baseMap: texture_2d<f32>;
 @group(2) @binding(0)
 var<storage, read> objects: array<ObjectMatrices>;
 
+// 编译期特化：无 baseMap 时跳过纹理采样（等价于 1×1 白色兜底采样）
+override hasBaseMap: u32 = 1u;
+
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -60,8 +63,10 @@ fn wpLinearToSrgb(color: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texColor = textureSample(baseMap, baseSampler, in.uv);
-    let albedo = texColor * mat.baseColor * in.instanceColor;
+    var albedo = mat.baseColor * in.instanceColor;
+    if (hasBaseMap != 0u) {
+        albedo = textureSample(baseMap, baseSampler, in.uv) * mat.baseColor * in.instanceColor;
+    }
     if (mat.alphaParams.x > 0.0 && albedo.a < mat.alphaParams.x) {
         discard;
     }

@@ -33,6 +33,9 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
+import { installWorkerErrorReporting } from "../workerErrorReporting";
+installWorkerErrorReporting("ndcVisualizer.worker");
+
 let gpu: GPUContext | null = null;
 // 相机轨道旋转角度（接收主线程鼠标拖拽）
 let yaw = -0.55;

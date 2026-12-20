@@ -229,6 +229,10 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | M15 Box3 / boundingBox 快速路径 | scene（`BoundingBox.ts` / `Geometry.ts`） | 纯 scene 层内部 CPU 优化；`setFromObject` 新增可选 precise 参数向后兼容，renderer 既有 AABB 调用无接口破坏 |
 | M17 输入校验 / device.lost 处理 | core（`GPUContext.ts`、`StaticBuffers.ts`、`DynamicBuffers.ts`）+ scene（`Geometry.ts`）+ main 接入层（worker `gpu-error` 浮层） | core 只提供 `onError` / `deviceLost` / `GPUContextErrorInfo` 与 worker `postMessage` 通知，不依赖 UI / loader；main 只消费消息并显示浮层；无跨层反向依赖 |
 | 后续 GLTF 贴图所有权 + 自动化测试（L7） | loader（`GLTFLoader` 调用 `Material.adoptTextures`）+ scene（`Material` 引用计数 / `Texture2D` 幂等 destroy）+ `tests/`（独立测试目录） | 所有权 API 留在 scene 层，loader 只交代其创建的资源；tests 不进入 `src` 构建，不引入运行时依赖或跨层 import |
+| 渲染统计基线 + L2 排序 / 绑定缓存 / L3 阴影 position-only | renderer（`ForwardRenderers.ts`、`ShadowMapManager.ts`、`SceneBatcher.ts` 输出批数据）+ scene（`Geometry.ts` 的 `GeometryBindCache` / `bindPosition` / position-only layout）+ `tests/renderer-stats.test.ts` | 排序、管线切换缓存与每 Pass 绑定缓存由 renderer 调度层负责；Geometry 只暴露自身缓冲布局与可选缓存绑定，不依赖 renderer；`ForwardRenderer.stats` 为只读统计视图，透明批次仍按深度排序 |
+| L5 主线程输入与错误提示 | main 接入层（`main.ts` 的 pointer 复位 / toast / worker error 监听）+ demo（`workerErrorReporting.ts` 与 12 个 worker 接入）+ tests | `workerErrorReporting` 只依赖 `globalThis.postMessage`，不依赖 DOM / renderer；main 只消费 `app-error` 消息并显示 toast，GPU device-lost 浮层仍由 main 消费 `gpu-error`；无 core 层改动 |
+| L4 材质贴图特性管线特化 | core（`PipelineCache.fragmentConstants`）+ scene（`Material.getPipelineFeatureKey/getPipelineConstants` + 四个独立材质 WGSL 的 `override`）+ renderer（`ForwardRenderer` 每 Geometry 的 featureKey→variant Map） | 特化信息由 scene 材质提供，renderer 只消费并缓存；PipelineCache 保持通用配置字段；WGSL 仍每材质独立文件、override 在文件内声明，无公共 chunk / 无 TS 拼接 |
+| L7 真实 GPU 回归 + benchmark（`npm run test:gpu`） | `tests/gpu/`（独立测试目录：runner / scenarios / harness）；场景 import 生产模块，不进入 `src` 构建 | 测试通过公开 API + DOM 驱动，不侵入 core/renderer/scene；headless 浏览器运行真实 GPU 校验，Node 单测仍由 `npm test` 保持快速离线 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。
 

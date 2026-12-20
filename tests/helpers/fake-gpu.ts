@@ -33,7 +33,9 @@ export function createFakeDevice() {
   const createdTextures: any[] = [];
   const createdSamplers: any[] = [];
   const createdBindGroups: any[] = [];
+  const createdRenderPipelines: any[] = [];
   const writes: any[] = [];
+  const renderPasses: any[] = [];
   const listeners = new Map<string, Function[]>();
   let lostResolve: ((info: any) => void) | null = null;
   const lost = new Promise<any>((resolve) => {
@@ -89,6 +91,7 @@ export function createFakeDevice() {
       return { kind: "shaderModule", desc };
     },
     createRenderPipeline(desc: any) {
+      createdRenderPipelines.push(desc);
       return {
         kind: "renderPipeline",
         desc,
@@ -96,19 +99,60 @@ export function createFakeDevice() {
       };
     },
     createCommandEncoder() {
-      return {
-        beginRenderPass() {
+      const encoder: any = {
+        beginRenderPass(desc: any) {
+          const state: any = {
+            desc,
+            commands: [] as any[],
+            setPipelineCalls: 0,
+            setBindGroupCalls: 0,
+            setVertexBufferCalls: 0,
+            setIndexBufferCalls: 0,
+            drawCalls: 0,
+            drawIndexedCalls: 0,
+            ended: false,
+          };
+          renderPasses.push(state);
           return {
-            setPipeline: noop,
-            setBindGroup: noop,
-            draw: noop,
-            end: noop,
+            setPipeline(pipeline: any) {
+              state.setPipelineCalls++;
+              state.commands.push(["setPipeline", pipeline]);
+            },
+            setBindGroup(index: number, group: any) {
+              state.setBindGroupCalls++;
+              state.commands.push(["setBindGroup", index, group]);
+            },
+            setVertexBuffer(
+              slot: number,
+              buffer: any,
+              offset?: number,
+              size?: number,
+            ) {
+              state.setVertexBufferCalls++;
+              state.commands.push(["setVertexBuffer", slot, buffer, offset, size]);
+            },
+            setIndexBuffer(buffer: any, format: any, offset?: number, size?: number) {
+              state.setIndexBufferCalls++;
+              state.commands.push(["setIndexBuffer", buffer, format, offset, size]);
+            },
+            draw(...args: any[]) {
+              state.drawCalls++;
+              state.commands.push(["draw", ...args]);
+            },
+            drawIndexed(...args: any[]) {
+              state.drawIndexedCalls++;
+              state.commands.push(["drawIndexed", ...args]);
+            },
+            end() {
+              state.ended = true;
+            },
           };
         },
         finish() {
           return {};
         },
       };
+      return encoder;
     },
     queue: {
       writeBuffer(
@@ -154,7 +198,9 @@ export function createFakeDevice() {
     createdTextures,
     createdSamplers,
     createdBindGroups,
+    createdRenderPipelines,
     writes,
+    renderPasses,
     listeners,
   };
 }
