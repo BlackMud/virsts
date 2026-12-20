@@ -143,22 +143,6 @@ fn calcBlinnPhong(
     return (albedo * diff + vec3<f32>(spec)) * radiance;
 }
 
-// 本文件自包含的 ACES Filmic 色调映射
-fn wpAcesFilmic(color: vec3<f32>) -> vec3<f32> {
-    let x = max(color, vec3<f32>(0.0));
-    let mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-    return clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-// 本文件自包含的显示变换：线性 → sRGB OETF
-fn wpLinearToSrgb(color: vec3<f32>) -> vec3<f32> {
-    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = c * 12.92;
-    let high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    let useLow = c <= vec3<f32>(0.0031308);
-    return select(high, low, useLow);
-}
-
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var albedo = mat.baseColor * in.instanceColor;
@@ -213,6 +197,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    // 线性 HDR 光照 → ACES Filmic → sRGB OETF
-    return vec4<f32>(wpLinearToSrgb(wpAcesFilmic(totalLight)), albedo.a);
+    // 线性 HDR 光照直接交给 TonemapPass（统一 ACES Filmic → sRGB OETF）
+    return vec4<f32>(totalLight, albedo.a);
 }

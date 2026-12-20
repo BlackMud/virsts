@@ -1,6 +1,7 @@
 import { type Vec3 } from "wgpu-matrix";
 import { GPUContext } from "../core/GPUContext";
 import { PipelineCache } from "../core/PipelineCache";
+import { RenderTarget } from "../core/RenderTarget";
 import { UniformBuffer, DynamicStorageBuffer } from "../core/buffer";
 import { Node3D } from "../scene/Node3D";
 import { PerspectiveCamera } from "../scene/Camera";
@@ -15,6 +16,7 @@ import {
 import type { Material } from "../scene/Material";
 import { SceneBatcher, type RenderBatch } from "./SceneBatcher";
 import { ShadowMapManager, type ShadowPassStats } from "./ShadowMapManager";
+import { TonemapPass } from "./TonemapPass";
 
 interface GeometryPipelineVariant {
   vertexBuffers: GPUVertexBufferLayout[];
@@ -59,6 +61,7 @@ export interface ForwardRenderStats {
   shadowBatches: number;
   mainDrawCalls: number;
   shadowDrawCalls: number;
+  /** 主 + 阴影场景 draw；不包含后处理 draw（见 postProcessDrawCalls） */
   drawCalls: number;
   mainVertexBindCalls: number;
   shadowVertexBindCalls: number;
@@ -70,6 +73,8 @@ export interface ForwardRenderStats {
   shadowPipelineSwitches: number;
   pipelineSwitches: number;
   materialBindSwitches: number;
+  /** 后处理（当前为 Tonemap 输出）实际发出的 draw 次数 */
+  postProcessDrawCalls: number;
   /** 整个 render() 的 CPU 墙钟耗时（ms）；首次渲染包含管线 / 绑定组创建 */
   cpuRenderMs: number;
   /** createCommandEncoder -> queue.submit 的 CPU 墙钟耗时（ms） */
@@ -93,6 +98,7 @@ const EMPTY_FORWARD_RENDER_STATS: ForwardRenderStats = {
   shadowPipelineSwitches: 0,
   pipelineSwitches: 0,
   materialBindSwitches: 0,
+  postProcessDrawCalls: 0,
   cpuRenderMs: 0,
   cpuEncodeMs: 0,
 };
@@ -115,7 +121,9 @@ export class ForwardRenderer {
   public readonly spotLights: SpotLight[] = [];
   public ambientIntensity = 0.12;
   public skybox: Skybox | null = null;
-  public clearColor: GPUColorDict = { r: 0.08, g: 0.1, b: 0.14, a: 1.0 }; //屏幕清屏色
+  // 线性 HDR 清屏色；最终由 TonemapPass 做 ACES Filmic + sRGB OETF 输出到 canvas。
+  // 默认值近似保持 HDR 改造前的暗蓝背景观感（原 sRGB 约 0.08 / 0.10 / 0.14）。
+  public clearColor: GPUColorDict = { r: 0.0156, g: 0.0194, b: 0.0277, a: 1.0 };
   /** L2：是否对不透明批次按实际状态稳定排序；透明批次始终按相机深度排序。 */
   public sortOpaqueBatches = true;
 
@@ -123,6 +131,8 @@ export class ForwardRenderer {
     ...EMPTY_FORWARD_RENDER_STATS,
   };
   private readonly mainBindCache: GeometryBindCache = createGeometryBindCache();
+  private readonly hdrTarget: RenderTarget;
+  private readonly tonemapPass: TonemapPass;
 
   private readonly frameUBO: UniformBuffer;
   private readonly pointLightStorage: DynamicStorageBuffer;
@@ -167,6 +177,24 @@ export class ForwardRenderer {
     this.gpu = gpu;
     this.device = gpu.device;
     this.pipelineCache = new PipelineCache(this.device);
+    this.hdrTarget = new RenderTarget(
+      this.device,
+      gpu.canvas.width,
+      gpu.canvas.height,
+      {
+        label: "ForwardRenderer HDR Color Target",
+        format: "rgba16float",
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC,
+      },
+    );
+    this.tonemapPass = new TonemapPass(
+      this.device,
+      this.pipelineCache,
+      gpu.format,
+    );
 
     this.batcher = new SceneBatcher(this.device, 1024);
     this.shadowManager = new ShadowMapManager(
@@ -301,6 +329,7 @@ export class ForwardRenderer {
     const renderStart = performance.now();
     const stats = this.renderStats;
     Object.assign(stats, EMPTY_FORWARD_RENDER_STATS);
+    this.syncHDRTargetSize();
 
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
@@ -432,11 +461,11 @@ export class ForwardRenderer {
       stats.shadowPipelineSwitches = shadowPassStats.pipelineSwitches;
     }
 
-    // Pass 2: 主渲染通道
+    // Pass 2: 主渲染通道（渲染到 rgba16float HDR 目标）
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
-          view: this.gpu.getCurrentColorView(),
+          view: this.hdrTarget.view,
           clearValue: this.clearColor,
           loadOp: "clear",
           storeOp: "store",
@@ -463,7 +492,7 @@ export class ForwardRenderer {
         pass,
         this.pipelineCache,
         camera,
-        this.gpu.format,
+        this.hdrTarget.format,
         this.gpu.depthFormat,
       );
       // Skybox 使用了自己的 @group(0) 绑定；后续透明批次仍需帧全局绑定组
@@ -475,6 +504,13 @@ export class ForwardRenderer {
     this.drawBatchList(pass, transparentBatches);
 
     pass.end();
+    // Pass 3: HDR -> ACES Filmic -> sRGB OETF 输出到 canvas
+    this.tonemapPass.render(
+      encoder,
+      this.hdrTarget.view,
+      this.gpu.getCurrentColorView(),
+    );
+    stats.postProcessDrawCalls = 1;
     this.device.queue.submit([encoder.finish()]);
 
     const renderEnd = performance.now();
@@ -487,6 +523,11 @@ export class ForwardRenderer {
       stats.mainPipelineSwitches + stats.shadowPipelineSwitches;
     stats.cpuEncodeMs = renderEnd - encodeStart;
     stats.cpuRenderMs = renderEnd - renderStart;
+  }
+
+  /** 画布尺寸变化（GPUContext.resize）后懒重建 HDR 颜色目标。 */
+  private syncHDRTargetSize(): void {
+    this.hdrTarget.resize(this.gpu.canvas.width, this.gpu.canvas.height);
   }
 
   /**
@@ -602,7 +643,7 @@ export class ForwardRenderer {
       materialEntry.depthCompare !== material.depthCompare ||
       materialEntry.transparent !== material.transparent ||
       materialEntry.pipelineLayout !== pipelineLayout ||
-      materialEntry.colorFormat !== this.gpu.format ||
+      materialEntry.colorFormat !== this.hdrTarget.format ||
       materialEntry.depthFormat !== this.gpu.depthFormat
     ) {
       materialEntry = {
@@ -612,7 +653,7 @@ export class ForwardRenderer {
         depthCompare: material.depthCompare,
         transparent: material.transparent,
         pipelineLayout,
-        colorFormat: this.gpu.format,
+        colorFormat: this.hdrTarget.format,
         depthFormat: this.gpu.depthFormat,
         geometryPipelines: new WeakMap<
           Geometry,
@@ -635,7 +676,7 @@ export class ForwardRenderer {
         layout: pipelineLayout,
         shaderCode,
         vertexBuffers,
-        colorFormat: this.gpu.format,
+        colorFormat: this.hdrTarget.format,
         depthFormat: this.gpu.depthFormat,
         cullMode: material.cullMode,
         depthWriteEnabled: material.depthWriteEnabled,
@@ -724,6 +765,8 @@ export class ForwardRenderer {
   }
 
   destroy(): void {
+    this.tonemapPass.destroy();
+    this.hdrTarget.destroy();
     this.frameUBO.destroy();
     this.pointLightStorage.destroy();
     this.spotLightStorage.destroy();

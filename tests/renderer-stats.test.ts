@@ -11,6 +11,7 @@ import { BasicMaterial } from "../src/scene/Material.ts";
 function makeGPU(dev: any): any {
   return {
     device: dev.device,
+    canvas: { width: 320, height: 240 },
     format: "bgra8unorm",
     depthFormat: "depth24plus",
     getCurrentColorView: () => ({}),
@@ -70,9 +71,24 @@ test("ForwardRenderer.stats counts main/shadow commands and skips unchanged shad
   assert.equal(first.vertexBindCalls, 4);
   assert.equal(first.indexBindCalls, 2);
   assert.equal(first.pipelineSwitches, 2);
+  assert.equal(first.postProcessDrawCalls, 1);
   assert.ok(Number.isFinite(first.cpuRenderMs) && first.cpuRenderMs >= 0);
   assert.ok(Number.isFinite(first.cpuEncodeMs) && first.cpuEncodeMs >= 0);
-  assert.equal(dev.renderPasses.length, 2, "shadow + main render passes on first frame");
+  assert.equal(dev.renderPasses.length, 3, "shadow + HDR main + tonemap passes on first frame");
+  assert.equal(dev.renderPasses[2].desc.label, "Tonemap Output Pass");
+  assert.equal(dev.renderPasses[2].drawCalls, 1, "tonemap full-screen triangle is one draw");
+  const tonemapPipeline = dev.createdRenderPipelines.find(
+    (desc: any) => desc.label === "TonemapPipeline",
+  );
+  assert.ok(tonemapPipeline);
+  assert.equal(tonemapPipeline.fragment.targets[0].format, "bgra8unorm");
+  const hdrMainPipelines = dev.createdRenderPipelines.filter(
+    (desc: any) => desc.fragment && desc.depthStencil !== undefined,
+  );
+  assert.ok(hdrMainPipelines.length > 0);
+  for (const desc of hdrMainPipelines) {
+    assert.equal(desc.fragment.targets[0].format, "rgba16float", "main pass pipelines target the HDR color attachment");
+  }
   const frameBindGroups = dev.createdBindGroups.filter(
     (desc: any) => desc.label === "ForwardRenderer @group(0) bindGroup",
   );
@@ -87,7 +103,7 @@ test("ForwardRenderer.stats counts main/shadow commands and skips unchanged shad
   renderer.render(scene, camera);
   const second = { ...renderer.stats };
   assert.equal(renderer.stats, statsRef, "stats object is reused");
-  assert.equal(dev.renderPasses.length, 3, "static shadow cache skips the shadow render pass");
+  assert.equal(dev.renderPasses.length, 5, "static shadow cache skips shadow but HDR main + tonemap still run");
   assert.equal(second.shadowDrawCalls, 0);
   assert.equal(second.shadowVertexBindCalls, 0);
   assert.equal(second.shadowIndexBindCalls, 0);
@@ -99,6 +115,7 @@ test("ForwardRenderer.stats counts main/shadow commands and skips unchanged shad
   assert.equal(second.vertexBindCalls, 3);
   assert.equal(second.indexBindCalls, 1);
   assert.equal(second.pipelineSwitches, 1);
+  assert.equal(second.postProcessDrawCalls, 1);
 });
 
 test("L2 opaque sorting reduces pipeline switches by grouping actual pipeline variants", () => {

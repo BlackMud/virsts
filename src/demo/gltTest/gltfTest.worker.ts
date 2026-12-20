@@ -79,7 +79,8 @@ async function initGLTFScene(
   gpu.resize(width, height);
 
   const renderer = new ForwardRenderer(gpu);
-  renderer.clearColor = { r: 0.06, g: 0.07, b: 0.1, a: 1.0 };
+  // 线性 HDR 清屏色（经 TonemapPass 后近似原来的暗蓝背景）
+  renderer.clearColor = { r: 0.012, g: 0.0138, b: 0.0194, a: 1.0 };
   renderer.skybox = Skybox.createProceduralSky(gpu.device, 256);
 
   // 1. 配置三点布光：一盏柔和的斜上方平行光 + 两盏彩色环绕点光源
