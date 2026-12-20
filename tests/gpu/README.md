@@ -19,6 +19,7 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
 | `gltf` | 真实 `DamagedHelmet.glb` 加载、fitModelToSize、两帧渲染、静态阴影跳过、`scene.dispose()` 触发 Material.adoptTextures → Texture2D.destroy（本次 5 张贴图）、无 error |
 | `hdr` | `TonemapPass` 真实 `rgba16float` → `rgba8unorm` 像素回读：0.18 经 ACES+sRGB 得到 141、alpha 0.5 透传为 128、HDR 4.0 输出 252 不溢出；无 validation error |
 | `bloom` | `BloomPass` 8×8 HDR 亮块 + Tonemap 像素回读：3 个 Bloom Pass、暗邻像素被提亮（26→201）、高阈值完全抑制光晕、关闭 Bloom 路径与无 Bloom 参考一致；无 validation error |
+| `visual` | 真实 `ForwardRenderer` 32×32 HDR 目标像素回读：不透明 Basic 色 (0.5,0.25,0.1)、透明 0.5 alpha 线性混合 (0.35,0.325,0.45)、Tonemap 端到端匹配 sRGB 186/182/201、阴影开启使 21 个像素变暗且总亮度下降；无 validation error |
 | `ui` | 真实浏览器 DOM + FakeWorker 动态导入 `main.ts`：pointerdown/move/cancel 与 right pan/lostpointercapture 复位、worker error/messageerror/app-error toast、拖入 .glb、File.arrayBuffer 失败 toast、GPU device-lost 浮层 |
 | `benchmark` | 64 个共享 Geometry+Material 实例 + 12 个不同批组合的不透明物体 + 6 个透明物体；关视锥剔除；预热 4 帧后测 30 帧，并做 `sortOpaqueBatches` on/off A/B；输出 `renderer.stats` 中位数 |
 
