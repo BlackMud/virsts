@@ -7,7 +7,7 @@
 > **验证方式**：逐文件静态审查 + `tsc --noEmit` 通过（exit 0）+ Python 解析 GLB 的 JSON 块  
 > **局限**：没有在真实浏览器 / GPU 上运行复现。文中「运行时失败」类结论是按 WebGPU 规范与代码路径推导的，全部需要在真机上按文末清单复测。
 >
-> **修复进度**：H1（阴影开关）、H2（主相机外投影者）、H3（GLTF PBR 贴图接入）、H4（索引写入 4 字节对齐）、H5（PBR 参数运行期修改）、H6（updateAttribute 同步 positionData / AABB）、H7（visible 可见性继承）已修复 — 全部高优先级项完成；中优先级 M1（glTF `node.matrix` 旋转分解）已修复；Electron 桌面端已按用户要求移除；其余条目仍为审查时状态。
+> **修复进度**：H1（阴影开关）、H2（主相机外投影者）、H3（GLTF PBR 贴图接入）、H4（索引写入 4 字节对齐）、H5（PBR 参数运行期修改）、H6（updateAttribute 同步 positionData / AABB）、H7（visible 可见性继承）已修复 — 全部高优先级项完成；中优先级 M1（glTF `node.matrix` 旋转分解）、M2（accessor `componentType` / `normalized` / `sparse`）已修复；Electron 桌面端已按用户要求移除；其余条目仍为审查时状态。
 
 ---
 
@@ -71,7 +71,7 @@
 | 编号 | 问题 | 主要位置 |
 | :---: | :--- | :--- |
 | **M1**（✅ 已修复） | glTF 节点 `matrix` 的旋转部分被丢弃 | `GLTFLoader.ts:396-415` |
-| **M2** | glTF accessor 一律按 float32 读取，`componentType` / `normalized` 被忽略 | `GLTFLoader.ts:454-485` |
+| **M2**（✅ 已修复） | glTF accessor 一律按 float32 读取，`componentType` / `normalized` 被忽略 | `GLTFLoader.ts:454-485` |
 | **M3** | 每帧每个 batch 都把整段 WGSL `JSON.stringify` 成管线缓存 key | `ForwardRenderers.ts:402-451`、`PipelineCache.ts:57-74` |
 | **M4** | 动态缓冲每帧全量上传，无脏区 / 无变化跳过（README 描述为「脏切片局部上传」） | `DynamicBuffers.ts:116-128, 320-325` |
 | **M5** | 透明批次没有按相机距离排序 | `SceneBatcher.ts:141-162, 172-229` |
@@ -261,6 +261,8 @@ updateAttribute(name, data): this {
 `GLTFLoader.ts:396-415`：当节点使用 `matrix` 而不是 TRS 时，代码只调用了 `mat4.getTranslation(m, node.position)` 与 `mat4.getScaling(m, node.scale)`，**没有提取旋转**。glTF 2.0 允许用 16 元 matrix 表达 TRS，带旋转的矩阵节点会摆错姿态。建议用四元数分解（`mat4.getRotation` / `mat4.decompose` 一类）后写入 `rotation`，或者给 Node3D 增加直接设置局部矩阵的接口并绕过 TRS。带 `matrix` 的节点在自带头盔中为 0 个，所以 demo 没暴露。
 
 ### M2　accessor 只按 float32 读，忽略 `componentType` 与 `normalized`
+
+> **修复状态（2026-12-20）**：已修复。`GLTFLoader` 的 accessor 读取改为：按 `componentType` 分类型 little-endian 读取（BYTE / UNSIGNED_BYTE / SHORT / UNSIGNED_SHORT / UNSIGNED_INT / FLOAT）；`normalized=true` 时按 glTF 2.0 规则归一化，BYTE/SHORT 负最小值钳制到 `-1.0`；支持没有 `bufferView` 的零初始化 accessor 与 `sparse` 覆盖（indices 支持 UNSIGNED_BYTE / UNSIGNED_SHORT / UNSIGNED_INT）；校验 `count`、`byteStride`（不得小于元素大小、须为组件大小倍数）、读取范围与稀疏下标；`TYPE_COUNT` 补齐 MAT2/MAT3。仅改 loader 层与相关内部类型，未跨层。验证：22 项检查全部通过（六种 componentType、normalized 有符号钳制、interleaved byteStride、两类 sparse、非法 stride / 越界 / 非法 sparse 抛错），并通过真实 `parseGLB` 的 normalized UNSIGNED_BYTE UV 小型 GLB 夹具（UV 上传值为 `[0,1,128/255,128/255,1,0]`）。
 
 `GLTFLoader.ts:129-141`（`GLTFJson.accessors` 没有 `normalized` / `sparse` 字段）、`:454-485`：虽然算了 `compSize`，真正取值时永远 `dataView.getFloat32(elemOffset + c * 4, true)`。glTF 允许 UV / 法线 / 切线使用 `UNSIGNED_BYTE` / `UNSIGNED_SHORT` 归一化整数（以及 `KHR_mesh_quantization` 的量化 position）。这类模型会被读成乱数（UV 飞掉、法线错乱）。建议按 `componentType` 分支读取并正确解归一化（如 `u16 / 65535`），检查 `stride` 与元素大小关系，补上稀疏 accessor 支持，并加一个带 normalized UV 的小型夹具测试。
 

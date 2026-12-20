@@ -211,6 +211,7 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | H6 `updateAttribute` 同步 positionData / AABB | scene（`Geometry`） | 场景层内部数据一致性，不依赖 renderer |
 | H7 `visible` 层级继承 | scene（`Node3D.traverseVisible`）+ renderer 消费 | 可见性语义在场景层；`SceneBatcher` 只决定如何收集批次，不向节点写入渲染状态 |
 | M1 glTF `node.matrix` 旋转分解 | loader（`GLTFLoader.applyNodeMatrix`） | 仅资产解析层内部把矩阵转成 `Node3D` 的 TRS；未引入对 renderer / core 的反向依赖，未改变节点 / 材质抽象契约 |
+| M2 glTF accessor `componentType` / `normalized` / `sparse` 读取 | loader（`GLTFLoader` 内部读取函数） | 资产解析层内部的数据解码；输出标准 `Float32Array` 给 `Geometry`，renderer / core 无感 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。
 

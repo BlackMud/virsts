@@ -133,8 +133,21 @@ interface GLTFJson {
     bufferView?: number;
     byteOffset?: number;
     componentType: number;
+    normalized?: boolean;
     count: number;
-    type: "SCALAR" | "VEC2" | "VEC3" | "VEC4" | "MAT4";
+    type: "SCALAR" | "VEC2" | "VEC3" | "VEC4" | "MAT2" | "MAT3" | "MAT4";
+    sparse?: {
+      count: number;
+      indices: {
+        bufferView: number;
+        byteOffset?: number;
+        componentType: number;
+      };
+      values: {
+        bufferView: number;
+        byteOffset?: number;
+      };
+    };
   }>;
 
   // 缓冲区视图
@@ -160,8 +173,54 @@ const TYPE_COUNT: Record<string, number> = {
   VEC2: 2,
   VEC3: 3,
   VEC4: 4,
+  MAT2: 4,
+  MAT3: 9,
   MAT4: 16,
 };
+
+/**
+ * 按 glTF 2.0 规则读取一个 accessor 组件：
+ * - 整数类型按 little-endian 读取；
+ * - normalized=true 时按规范归一化（BYTE / SHORT 的负值钳制到 -1.0）；
+ * - 未归一化的整数直接返回数值本身。
+ */
+function readAccessorComponent(
+  dataView: DataView,
+  byteOffset: number,
+  componentType: number,
+  normalized: boolean,
+): number {
+  switch (componentType) {
+    case 5120: {
+      // BYTE
+      const value = dataView.getInt8(byteOffset);
+      return normalized ? Math.max(value / 127.0, -1.0) : value;
+    }
+    case 5121: {
+      // UNSIGNED_BYTE
+      const value = dataView.getUint8(byteOffset);
+      return normalized ? value / 255.0 : value;
+    }
+    case 5122: {
+      // SHORT
+      const value = dataView.getInt16(byteOffset, true);
+      return normalized ? Math.max(value / 32767.0, -1.0) : value;
+    }
+    case 5123: {
+      // UNSIGNED_SHORT
+      const value = dataView.getUint16(byteOffset, true);
+      return normalized ? value / 65535.0 : value;
+    }
+    case 5125:
+      // UNSIGNED_INT
+      return dataView.getUint32(byteOffset, true);
+    case 5126:
+      // FLOAT
+      return dataView.getFloat32(byteOffset, true);
+    default:
+      throw new Error(`不支持的 accessor componentType: ${componentType}`);
+  }
+}
 
 export class GLTFLoader {
   private readonly device: GPUDevice;
@@ -494,30 +553,140 @@ export class GLTFLoader {
     accessorIdx: number,
   ): Float32Array {
     const acc = gltf.accessors?.at(accessorIdx);
-    if (!acc || acc.bufferView === undefined) {
+    if (!acc) {
       throw new Error(`无效的 Accessor: ${accessorIdx}`);
     }
-    const bv = gltf.bufferViews?.at(acc.bufferView);
-    if (!bv) {
-      throw new Error(`无效的 BufferView: ${acc.bufferView}`);
+
+    const numComps = TYPE_COUNT[acc.type];
+    if (numComps === undefined) {
+      throw new Error(`Accessor ${accessorIdx} 的 type 不受支持: ${acc.type}`);
+    }
+    const compSize = COMPONENT_SIZE[acc.componentType];
+    if (compSize === undefined) {
+      throw new Error(
+        `Accessor ${accessorIdx} 的 componentType 不受支持: ${acc.componentType}`,
+      );
+    }
+    if (!Number.isInteger(acc.count) || acc.count < 0) {
+      throw new Error(`Accessor ${accessorIdx} 的 count 非法: ${acc.count}`);
     }
 
-    const numComps = TYPE_COUNT[acc.type] ?? 3;
-    const compSize = COMPONENT_SIZE[acc.componentType] ?? 4;
     const elementBytes = numComps * compSize;
-    const stride = bv.byteStride ?? elementBytes;
-    const startByte =
-      bin.byteOffset + (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0);
-
+    const normalized = acc.normalized === true;
     const out = new Float32Array(acc.count * numComps);
     const dataView = new DataView(bin.buffer);
+    const binStart = bin.byteOffset;
+    const binEnd = bin.byteOffset + bin.byteLength;
 
-    for (let i = 0; i < acc.count; i++) {
-      const elemOffset = startByte + i * stride;
+    const readElement = (
+      elementOffset: number,
+      dstElementIndex: number,
+    ): void => {
+      const dst = dstElementIndex * numComps;
       for (let c = 0; c < numComps; c++) {
-        out[i * numComps + c] = dataView.getFloat32(elemOffset + c * 4, true);
+        out[dst + c] = readAccessorComponent(
+          dataView,
+          elementOffset + c * compSize,
+          acc.componentType,
+          normalized,
+        );
+      }
+    };
+
+    // 1. 基础数据：可按 byteStride 交错存储；accessor 没有 bufferView 时按规范初始化为全 0
+    if (acc.bufferView !== undefined) {
+      const bv = gltf.bufferViews?.at(acc.bufferView);
+      if (!bv) {
+        throw new Error(`无效的 BufferView: ${acc.bufferView}`);
+      }
+
+      const stride = bv.byteStride ?? elementBytes;
+      if (
+        !Number.isInteger(stride) ||
+        stride < elementBytes ||
+        stride % compSize !== 0
+      ) {
+        throw new Error(
+          `Accessor ${accessorIdx} 的 byteStride 非法: ${stride}（元素大小 ${elementBytes}，组件大小 ${compSize}）`,
+        );
+      }
+
+      const startByte = binStart + (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+      if (acc.count > 0) {
+        const lastEnd = startByte + (acc.count - 1) * stride + elementBytes;
+        if (startByte < binStart || lastEnd > binEnd) {
+          throw new Error(
+            `Accessor ${accessorIdx} 读取范围越界: [${startByte}, ${lastEnd}) 超出 BIN 块 [${binStart}, ${binEnd})`,
+          );
+        }
+      }
+
+      for (let i = 0; i < acc.count; i++) {
+        readElement(startByte + i * stride, i);
       }
     }
+
+    // 2. Sparse 覆盖：按 sparse.indices 指定的元素下标，用 sparse.values 的连续数据覆盖
+    const sparse = acc.sparse;
+    if (
+      sparse &&
+      (!Number.isInteger(sparse.count) ||
+        sparse.count < 0 ||
+        sparse.count > acc.count)
+    ) {
+      throw new Error(
+        `Accessor ${accessorIdx} 的 sparse.count 非法: ${sparse.count}`,
+      );
+    }
+    if (sparse && sparse.count > 0) {
+
+      const idxBv = gltf.bufferViews?.at(sparse.indices.bufferView);
+      const valBv = gltf.bufferViews?.at(sparse.values.bufferView);
+      if (!idxBv || !valBv) {
+        throw new Error(`Accessor ${accessorIdx} 的 sparse bufferView 无效`);
+      }
+
+      const indexComponentType = sparse.indices.componentType;
+      if (
+        indexComponentType !== 5121 &&
+        indexComponentType !== 5123 &&
+        indexComponentType !== 5125
+      ) {
+        throw new Error(
+          `Accessor ${accessorIdx} 的 sparse.indices.componentType 非法: ${indexComponentType}`,
+        );
+      }
+      const indexCompSize = COMPONENT_SIZE[indexComponentType] ?? 0;
+      const indexStart =
+        binStart + (idxBv.byteOffset ?? 0) + (sparse.indices.byteOffset ?? 0);
+      const valueStart =
+        binStart + (valBv.byteOffset ?? 0) + (sparse.values.byteOffset ?? 0);
+      const indexEnd = indexStart + sparse.count * indexCompSize;
+      const valueEnd = valueStart + sparse.count * elementBytes;
+
+      if (indexStart < binStart || indexEnd > binEnd) {
+        throw new Error(`Accessor ${accessorIdx} 的 sparse indices 越界`);
+      }
+      if (valueStart < binStart || valueEnd > binEnd) {
+        throw new Error(`Accessor ${accessorIdx} 的 sparse values 越界`);
+      }
+
+      for (let i = 0; i < sparse.count; i++) {
+        const dstIndex = readAccessorComponent(
+          dataView,
+          indexStart + i * indexCompSize,
+          indexComponentType,
+          false,
+        );
+        if (dstIndex >= acc.count) {
+          throw new Error(
+            `Accessor ${accessorIdx} 的 sparse 元素下标 ${dstIndex} 越界 (count=${acc.count})`,
+          );
+        }
+        readElement(valueStart + i * elementBytes, dstIndex);
+      }
+    }
+
     return out;
   }
 
