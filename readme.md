@@ -16,9 +16,10 @@ npm run dev
 
 - `npm run build`：执行 `tsc && vite build`，静态产物输出到 `dist/`
 - `npm run preview`：本地预览构建产物
-- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 41 项，无需浏览器 / GPU）
+- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 43 项，无需浏览器 / GPU）
 - `npm run test:gpu`：可选的真实浏览器 GPU 回归（renderer / gltf / hdr / bloom / visual / screenshots / ui / benchmark / gpu-timing 九场景；需要支持 WebGPU 的 Edge/Chrome，可用 `GPU_TEST_BROWSER` 指定浏览器路径；详见 [tests/gpu/README.md](./tests/gpu/README.md)）
 - 交互：左键拖拽旋转、右键拖拽平移、滚轮缩放；右上角按钮或直接拖入 `.glb` 可热替换模型
+- 渲染参数面板：画布右侧可折叠面板，按 **Bloom 后处理 / 色调映射 / 光照 / 阴影 / 渲染选项** 分类；滑块与开关实时同步 PBR Worker 并更新画面，`恢复默认` 一键重置（`src/ui/RenderSettingsPanel.ts` + `src/demo/renderSettings.ts`）
 
 ---
 
@@ -26,8 +27,9 @@ npm run dev
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│ 浏览器交互接入层 (src/controls/ & src/main.ts)                              │
+│ 浏览器交互接入层 (src/controls/ & src/ui/ & src/main.ts)                    │
 │  - 浏览器入口：文件选择 / 全窗口拖拽 .glb，Transferable 零拷贝热替换         │
+│  - RenderSettingsPanel：右侧可折叠参数面板，滑块/开关实时同步 Worker         │
 │  - OrbitControls：零 DOM 球坐标轨道控制、阻尼惯性、缩放与屏幕空间平移       │
 ├────────────────────────────────────────────────────────────────────────────┤
 │ 第 3 层：模块化前向渲染调度层 (src/renderer/)                               │
@@ -159,7 +161,7 @@ npm run dev
 | **Pass 3: `Bloom Extract Pass`** | `bloomTarget.view`（半分辨率 `rgba16float`） | 无 | `sceneColor` (binding 0) + `linearSampler` (binding 1) + `Bloom Extract Settings` UBO (binding 2) | 未使用 | 未使用 |
 | **Pass 4: `Bloom Blur Horizontal Pass`** | `bloomTempTarget.view`（半分辨率 `rgba16float`） | 无 | `bloomTarget.view` (binding 0) + `linearSampler` (binding 1) + `Bloom Horizontal Settings` UBO (binding 2) | 未使用 | 未使用 |
 | **Pass 5: `Bloom Blur Vertical Pass`** | `bloomTarget.view`（半分辨率 `rgba16float`） | 无 | `bloomTempTarget.view` (binding 0) + `linearSampler` (binding 1) + `Bloom Vertical Settings` UBO (binding 2) | 未使用 | 未使用 |
-| **Pass 6: `TonemapPass`** | `currentColorView`（canvas 格式） | 无 | `hdrColor` texture (binding 0) + `hdrSampler` (binding 1) + `bloomColor` texture (binding 2) + `Tonemap Bloom Strength` UBO (binding 3) | 未使用 | 未使用 |
+| **Pass 6: `TonemapPass`** | `currentColorView`（canvas 格式） | 无 | `hdrColor` texture (binding 0) + `hdrSampler` (binding 1) + `bloomColor` texture (binding 2) + `Tonemap Settings` UBO (binding 3: x=bloomStrength, y=exposure) | 未使用 | 未使用 |
 
 ---
 
@@ -223,7 +225,7 @@ npm run dev
 - **三模块解耦渲染管线 (`src/renderer/`)**：
   - **`SceneBatcher.ts`**：集成 **Arvo 18 次乘法快速世界包围盒变换**与主相机 **视锥体剔除（自动统计 `culledCount`）**；按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing）；基于 `worldMatrixVersion` 缓存逆转置法线矩阵，静止物体彻底跳过 `mat4.invert` 求逆运算。透明实例单独收集：按相机视空间深度（局部 AABB 中心经世界矩阵 + viewMatrix 计算）从远到近排序后写入 `modelStorage`，只合并排序后相邻且同 `(Material, Geometry)` 的实例为一批，保证全局混合顺序又不牺牲相邻实例化机会。
   - **`ShadowMapManager.ts`**：独立管理平行光阴影正交相机追踪、`2048×2048` `depth32float` 深度纹理、硬件比较采样器与正面剔除（`cullMode: "front"`）`ShadowPass` 录制。支持**自动拟合**（默认 `autoFit=true`，按所有不透明 caster 的世界 AABB 包围球 + `fitPadding` 计算 `near/far/lightDistance`，并做 texel snapping 防抖）和手动 `setShadowBounds()`；`fitPadding` / `shadowBias` 可配置。`SceneBatcher` 输出 caster 签名（Mesh / `worldMatrixVersion` / Geometry / `Geometry.version`），`ForwardRenderer` 据此做**静态阴影缓存**：仅光源方向、target、配置、caster 集合/变换/几何数据变化时重绘 Shadow Pass，主相机移动、材质颜色、instanceColor、透明物体移动等不触发阴影重算。阴影 Pass 只使用 position-only 顶点布局（`Geometry.getPositionVertexBufferLayouts()` / `bindPosition()`），只绑定 position 与 index，并缓存上一管线与每 Pass 绑定状态。
-  - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass -> HDR MainPass（不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批）-> BloomPass（默认 3 个全屏 Pass）-> TonemapPass 输出 Pass`；`destroy()` 释放 Frame/灯光缓冲、阴影资源、天空盒、fallback 环境纹理、HDR 颜色目标、Bloom 目标与 Tonemap 资源。`clearColor` 为线性 HDR 清屏色（默认值近似保持改造前 sRGB 背景观感），Tonemap Pass 使用独立 `tonemap.wgsl` + 线性过滤 sampler 做 ACES Filmic + sRGB OETF，并透传 alpha。Bloom 可配置：`bloomEnabled`（默认 true）、`bloomThreshold`（默认 1.0，HDR luminance）、`bloomStrength`（默认 0.35）、`bloomRadius`（默认 1.0，半分辨率 texel 倍率）；`bloomEnabled=false` 或 strength≤0 时跳过 3 个 Bloom Pass。不透明批次按实际 pipeline → Geometry → 材质 BindGroup 稳定排序（`sortOpaqueBatches` 默认开启，透明批次仍按深度排序）；主 Pass 通过 `GeometryBindCache` 跳过本 Pass 中重复的 `setVertexBuffer` / `setIndexBuffer`。`renderer.stats`（只读，每帧复用同一对象）提供 `opaqueBatches` / `transparentBatches` / `shadowBatches`、主 / 阴影 / 合计的 draw、vertex bind、index bind、pipeline switch、`materialBindSwitches`、`postProcessDrawCalls`，以及 `cpuRenderMs` / `cpuEncodeMs`（CPU 墙钟）。`drawCalls` 仅统计主 + 阴影场景 draw，后处理 draw 单独计入 `postProcessDrawCalls`（默认 Bloom 开启时 4 = 3 个 Bloom Pass + Tonemap；关闭时 1）。可选 GPU 计时：`renderer.gpuTimingSupported` 查询设备支持；`renderer.enableGpuTiming()` 启用后，每帧 `render()` 自动写入 timestamp，`await renderer.readGpuTiming()` 返回 `{ shadow?, main, bloom?, tonemap }` 各 Pass GPU 毫秒（需先以 `GPUContext.create(..., { enableTimestampQuery: true })` 请求 `timestamp-query`；`GpuTimestampProfiler` 负责 query set / resolve / map readback）。
+  - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass -> HDR MainPass（不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批）-> BloomPass（默认 3 个全屏 Pass）-> TonemapPass 输出 Pass`；`destroy()` 释放 Frame/灯光缓冲、阴影资源、天空盒、fallback 环境纹理、HDR 颜色目标、Bloom 目标与 Tonemap 资源。`clearColor` 为线性 HDR 清屏色（默认值近似保持改造前 sRGB 背景观感），Tonemap Pass 使用独立 `tonemap.wgsl` + 线性过滤 sampler 做 ACES Filmic + sRGB OETF，并透传 alpha。Tonemap 前可按 `exposure`（默认 1.0）缩放 HDR+Bloom；Bloom 可配置：`bloomEnabled`（默认 true）、`bloomThreshold`（默认 1.0，HDR luminance）、`bloomStrength`（默认 0.35）、`bloomRadius`（默认 1.0，半分辨率 texel 倍率）；`bloomEnabled=false` 或 strength≤0 时跳过 3 个 Bloom Pass。不透明批次按实际 pipeline → Geometry → 材质 BindGroup 稳定排序（`sortOpaqueBatches` 默认开启，透明批次仍按深度排序）；主 Pass 通过 `GeometryBindCache` 跳过本 Pass 中重复的 `setVertexBuffer` / `setIndexBuffer`。`renderer.stats`（只读，每帧复用同一对象）提供 `opaqueBatches` / `transparentBatches` / `shadowBatches`、主 / 阴影 / 合计的 draw、vertex bind、index bind、pipeline switch、`materialBindSwitches`、`postProcessDrawCalls`，以及 `cpuRenderMs` / `cpuEncodeMs`（CPU 墙钟）。`drawCalls` 仅统计主 + 阴影场景 draw，后处理 draw 单独计入 `postProcessDrawCalls`（默认 Bloom 开启时 4 = 3 个 Bloom Pass + Tonemap；关闭时 1）。可选 GPU 计时：`renderer.gpuTimingSupported` 查询设备支持；`renderer.enableGpuTiming()` 启用后，每帧 `render()` 自动写入 timestamp，`await renderer.readGpuTiming()` 返回 `{ shadow?, main, bloom?, tonemap }` 各 Pass GPU 毫秒（需先以 `GPUContext.create(..., { enableTimestampQuery: true })` 请求 `timestamp-query`；`GpuTimestampProfiler` 负责 query set / resolve / map readback）。
 - **轨道相机控制器与浏览器文件接入 (`OrbitControls.ts`, `src/main.ts`)**：
   - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；`update(dt = 1/60)` 用 `alpha = 1 - exp(-lambda * dt)` 做帧率无关阻尼（`dampingFactor` 是 60Hz 参考比例，`dt` 内部 clamp 到 0.1s），旋转/缩放/平移收敛后不再每帧 `setPosition + lookAt` 标脏相机；构造时若相机已 lookAt 会采用其当前目标，`syncFromCamera()` 仍支持手动 target 反推。四个 demo 的 rAF 循环都传入实际 dt。浏览器端支持文件选择与全窗口拖拽 `.glb`，通过 `Transferable` 零拷贝移交 Worker 热替换并安全回收旧显存；`pointerup` / `pointercancel` / `lostpointercapture` / 窗口失焦都会统一复位拖拽指针，文件读取与发送失败通过轻量 toast 提示。Worker 注册 `error` / `messageerror` 监听，demo worker 通过 `installWorkerErrorReporting()` 把未处理的 Promise rejection 和 `glb-load` 失败以 `{type:"app-error", source, message}` 发到主线程显示 toast（`workerErrorReporting.ts`）。
 - **PBR 贴图接入验证 Demo (`src/demo/pbrTest/pbrTest.worker.ts`)**：

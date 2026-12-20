@@ -96,6 +96,8 @@ export class TonemapPass {
    * 在当前命令编码器末尾录制全屏 Tonemap Pass。
    * @param sourceView HDR 颜色纹理的 view（主 Pass 的 color attachment 同源）
    * @param targetView 当前 canvas color view
+   * @param bloomStrength Bloom 叠加强度
+   * @param exposure ACES 之前的线性曝光倍率（默认 1.0）
    */
   render(
     encoder: GPUCommandEncoder,
@@ -103,6 +105,7 @@ export class TonemapPass {
     targetView: GPUTextureView,
     bloomView?: GPUTextureView,
     bloomStrength = 0,
+    exposure = 1,
   ): void {
     if (this.destroyed) {
       throw new Error("TonemapPass 已销毁，无法 render");
@@ -130,7 +133,10 @@ export class TonemapPass {
     const strength = Number.isFinite(bloomStrength)
       ? Math.max(0, bloomStrength)
       : 0;
-    this.bloomSettings.set([strength, 0, 0, 0], 0);
+    const safeExposure = Number.isFinite(exposure)
+      ? Math.max(0, exposure)
+      : 1;
+    this.bloomSettings.set([strength, safeExposure, 0, 0], 0);
     this.bloomSettings.upload();
 
     const pass = encoder.beginRenderPass({

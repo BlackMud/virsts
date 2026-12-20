@@ -11,7 +11,7 @@
 ```text
 ┌────────────────────────────────────────────────────────────────────┐
 │ 接入层 / 示例（不属于可复用引擎核心）                                  │
-│   src/main.ts、src/controls/、src/demo/                             │
+│   src/main.ts、src/controls/、src/ui/、src/demo/                      │
 │   - 浏览器入口、输入交互、可运行 Demo；允许依赖下面的所有层              │
 └────────────────────────────────────────────────────────────────────┘
                               │
@@ -128,10 +128,11 @@
 - 不把新的 UI / 输入 / Demo 逻辑塞进 renderer。
 - 不把某个 Pass 的私有状态塞进 `core` 的通用缓冲类；Pass 专属资源放在 Pass / Manager 自己内部。
 
-### 3.4 接入层：`src/main.ts`、`src/controls/`、`src/demo/`
+### 3.4 接入层：`src/main.ts`、`src/controls/`、`src/ui/`、`src/demo/`
 
 - 负责浏览器入口、输入事件、Demo 装配；可以依赖引擎所有层。
 - 不能成为引擎层反向 import 的对象。
+- `src/ui/RenderSettingsPanel.ts` 只负责画布右侧可折叠参数面板的 DOM / 交互 / 展示；共享设置模型（默认值、归一化、`applyRenderSettings` / `captureRenderSettings`）在 `src/demo/renderSettings.ts`，主线程与 PBR / GLTF Worker 通过 `render-settings` / `render-settings-snapshot` 消息同步，不把 DOM 带入 renderer。
 - Demo worker 里的演示 / 调试代码（如只读的控制台日志）不要把业务逻辑写进引擎模块。
 
 ---
@@ -237,6 +238,7 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | 视觉 / 像素级回归（L7 延伸） | `tests/gpu/scenarios/visual.ts` + `tests/gpu/half.ts`；仅消费生产 renderer 公开/运行时可见资源，不进入 `src` | 测试读取真实 HDR 目标与 Tonemap 输出做像素断言；不侵入运行时 API，不改变渲染逻辑 |
 | GPU timestamp-query 基准 | core（`GPUContext.create` 可选请求 `timestamp-query` + `timestampQueryEnabled`）+ renderer（`GpuTimestampProfiler`、`ForwardRenderer.enableGpuTiming()/readGpuTiming()` 在 Pass 边界写 timestamp）+ `tests/gpu/scenarios/gpu-timing.ts` | 计时是 opt-in，未请求 feature 时 `enableGpuTiming()` 返回 false；profiler 只管理 query set / resolve / map readback，不改变 Pass 逻辑；不支持 feature 的硬件场景 skipped |
 | Golden PNG 截图回归 | `tests/gpu/screenshotScene.ts` + `tests/gpu/scenarios/screenshots.ts` + `tests/gpu/golden/hdr-bloom.png` + runner 的 `/golden/` 与 `--update-golden` 支持 | 测试独立目录，不进入 src 构建；场景消费生产模块 + 真实 HDR/Bloom 目标，仅做容差比较；golden 需显式重建，不影响运行时 |
+| 实时渲染参数面板 | `src/ui/RenderSettingsPanel.ts` + `src/demo/renderSettings.ts` + `main.ts` / PBR & GLTF Worker | UI 面板归类 Bloom / 色调映射 exposure / 光照 / 阴影 / 渲染选项；只通过 `render-settings` 消息改 `ForwardRenderer` 公开字段，Worker 回传快照同步；面板可折叠、恢复默认；不增加引擎层 DOM 依赖 |
 | L7 真实 GPU 回归 + benchmark（`npm run test:gpu`） | `tests/gpu/`（独立测试目录：runner / scenarios / harness）；场景 import 生产模块，不进入 `src` 构建 | 测试通过公开 API + DOM 驱动，不侵入 core/renderer/scene；headless 浏览器运行真实 GPU 校验，Node 单测仍由 `npm test` 保持快速离线 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。

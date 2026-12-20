@@ -90,6 +90,7 @@ export async function renderHdrScreenshot(
     targetView,
     (renderer as any).bloomPass.bloomView,
     renderer.bloomStrength,
+    renderer.exposure,
   );
   device.queue.submit([encoder.finish()]);
   await device.queue.onSubmittedWorkDone();

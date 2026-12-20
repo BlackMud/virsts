@@ -52,7 +52,10 @@ runScenario(async ({ check, data }) => {
   const pipelineCache = new PipelineCache(device);
   const pass = new TonemapPass(device, pipelineCache, "rgba8unorm");
 
-  const renderPixel = async (rgba: [number, number, number, number]) => {
+  const renderPixel = async (
+    rgba: [number, number, number, number],
+    exposure = 1,
+  ) => {
     const halfData = new Uint16Array(rgba.map((channel) => floatToHalf(channel)));
     device.queue.writeTexture(
       { texture: source },
@@ -61,7 +64,7 @@ runScenario(async ({ check, data }) => {
       [1, 1],
     );
     const encoder = device.createCommandEncoder();
-    pass.render(encoder, sourceView, targetView);
+    pass.render(encoder, sourceView, targetView, undefined, 0, exposure);
     encoder.copyTextureToBuffer(
       { texture: target },
       { buffer: readBuffer, bytesPerRow: 256, rowsPerImage: 1 },
@@ -90,6 +93,14 @@ runScenario(async ({ check, data }) => {
     { actual: bright },
   );
 
+  const exposed = await renderPixel([0.18, 0.18, 0.18, 0.5], 2.0);
+  const expectedExposed = Math.round(linearToSrgb(acesFilmic(0.18 * 2.0)) * 255);
+  check(
+    "TonemapPass exposure multiplies linear HDR before ACES (0.18 x2 -> 0.36)",
+    Math.abs(exposed[0] - expectedExposed) <= 2 && Math.abs(exposed[3] - 128) <= 1,
+    { actual: exposed, expectedExposed },
+  );
+
   pass.destroy();
   source.destroy();
   target.destroy();
@@ -97,6 +108,6 @@ runScenario(async ({ check, data }) => {
   const err = await device.popErrorScope();
   await device.queue.onSubmittedWorkDone();
   check("HDR tonemap readback has no validation / uncaptured errors", err === null && uncaptured.length === 0, err ? err.message : uncaptured);
-  data.samples = { mid, expectedMid, bright };
+  data.samples = { mid, expectedMid, bright, exposed, expectedExposed };
   gpu.destroy();
 });

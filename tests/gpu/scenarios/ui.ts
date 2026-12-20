@@ -41,6 +41,103 @@ runScenario(async ({ check, data }) => {
   const fake: any = FakeWorker.instances[0];
   check("main.ts creates Worker and transfers OffscreenCanvas on init", !!fake && fake.messages.some((m: any) => m.message?.type === "init") && fake.messages[0]?.transferCount === 1, fake?.messages?.[0]);
 
+  const panel = document.getElementById("render-settings-panel") as HTMLElement | null;
+  const categories = panel
+    ? [...panel.querySelectorAll("details")].map((d) => (d as HTMLElement).dataset.category)
+    : [];
+  const panelRanges = panel ? [...panel.querySelectorAll('input[type="range"]')] : [];
+  const panelChecks = panel ? [...panel.querySelectorAll('input[type="checkbox"]')] : [];
+  check(
+    "render settings panel shows categorized sliders and toggles",
+    !!panel &&
+      categories.includes("Bloom 后处理") &&
+      categories.includes("色调映射") &&
+      categories.includes("光照") &&
+      categories.includes("阴影") &&
+      categories.includes("渲染选项") &&
+      panelRanges.length === 7 &&
+      panelChecks.length === 3,
+    { categories, ranges: panelRanges.length, toggles: panelChecks.length },
+  );
+
+  const collapseButton = panel?.querySelector<HTMLButtonElement>('button[data-action="toggle-panel"]') ?? null;
+  collapseButton?.click();
+  check(
+    "render settings panel can collapse and expand",
+    !!panel &&
+      panel.classList.contains("is-collapsed") &&
+      document.getElementById("render-settings-body")?.hidden === true &&
+      collapseButton?.getAttribute("aria-expanded") === "false",
+    { collapsed: panel?.classList.contains("is-collapsed"), label: collapseButton?.textContent },
+  );
+  collapseButton?.click();
+
+  const strengthInput = panel?.querySelector<HTMLInputElement>('input[data-setting="bloomStrength"]') ?? null;
+  if (strengthInput) {
+    strengthInput.value = "0.8";
+    strengthInput.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  const sliderMessage = fake.messages.at(-1)?.message;
+  check(
+    "Bloom strength slider sends a live render-settings message",
+    sliderMessage?.type === "render-settings" &&
+      Math.abs(sliderMessage.settings.bloomStrength - 0.8) < 1e-6 &&
+      sliderMessage.settings.bloomThreshold === 1,
+    sliderMessage,
+  );
+
+  const bloomToggle = panel?.querySelector<HTMLInputElement>('input[data-setting="bloomEnabled"]') ?? null;
+  if (bloomToggle) {
+    bloomToggle.checked = false;
+    bloomToggle.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  const toggleMessage = fake.messages.at(-1)?.message;
+  check(
+    "Bloom toggle disables its sliders and sends settings",
+    toggleMessage?.type === "render-settings" &&
+      toggleMessage.settings.bloomEnabled === false &&
+      strengthInput?.disabled === true,
+    toggleMessage,
+  );
+
+  const resetButton = panel?.querySelector<HTMLButtonElement>('button[data-action="reset"]') ?? null;
+  resetButton?.click();
+  const resetMessage = fake.messages.at(-1)?.message;
+  check(
+    "render settings reset restores defaults and sends them",
+    resetMessage?.type === "render-settings" &&
+      resetMessage.settings.bloomEnabled === true &&
+      resetMessage.settings.bloomStrength === 0.35 &&
+      strengthInput?.value === "0.35",
+    resetMessage,
+  );
+
+  const snapshotEchoCount = fake.messages.length;
+  fake.send({
+    type: "render-settings-snapshot",
+    settings: {
+      bloomEnabled: false,
+      bloomThreshold: 2.25,
+      bloomStrength: 0.6,
+      bloomRadius: 1.5,
+      exposure: 1.4,
+      directionalLightIntensity: 2.5,
+      ambientIntensity: 0.2,
+      shadowsEnabled: false,
+      shadowBias: 0.3,
+      sortOpaqueBatches: false,
+    },
+  });
+  check(
+    "worker settings snapshot updates the panel without echoing",
+    strengthInput?.value === "0.6" &&
+      bloomToggle?.checked === false &&
+      panel?.querySelector<HTMLInputElement>('input[data-setting="exposure"]')?.value === "1.4" &&
+      fake.messages.length === snapshotEchoCount,
+    { bloomStrength: strengthInput?.value, messages: fake.messages.length },
+  );
+  resetButton?.click();
+
   const dispatchMove = (pointerId: number, dx: number, dy: number) => {
     const event = new PointerEvent("pointermove", { bubbles: true, pointerId });
     Object.defineProperty(event, "movementX", { value: dx });
