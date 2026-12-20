@@ -81,8 +81,8 @@ runScenario(async ({ check, data }) => {
   const first = await renderFrame();
   check("first frame draws 7 material variants + 7 shadow batches", first.mainDrawCalls === 7 && first.shadowDrawCalls === 7, first);
   check(
-    "first frame renders to HDR target and runs one tonemap output draw",
-    (renderer as any).hdrTarget.format === "rgba16float" && first.postProcessDrawCalls === 1,
+    "first frame renders to HDR target and runs 4 post-process draws (3 Bloom + tonemap)",
+    (renderer as any).hdrTarget.format === "rgba16float" && first.postProcessDrawCalls === 4,
     { hdrFormat: (renderer as any).hdrTarget.format, postProcessDrawCalls: first.postProcessDrawCalls },
   );
   check(
@@ -103,7 +103,7 @@ runScenario(async ({ check, data }) => {
   const second = await renderFrame();
   check(
     "static second frame skips shadow pass but draws main pass",
-    second.shadowDrawCalls === 0 && second.shadowVertexBindCalls === 0 && second.mainDrawCalls === 7 && second.postProcessDrawCalls === 1,
+    second.shadowDrawCalls === 0 && second.shadowVertexBindCalls === 0 && second.mainDrawCalls === 7 && second.postProcessDrawCalls === 4,
     second,
   );
 
@@ -132,6 +132,15 @@ runScenario(async ({ check, data }) => {
   renderer.sortOpaqueBatches = true;
   check("sortOpaqueBatches=false still renders without validation error", unsorted.mainDrawCalls === 7 && uncaptured.length === 0, unsorted);
 
+  renderer.bloomEnabled = false;
+  const noBloom = await renderFrame();
+  renderer.bloomEnabled = true;
+  check(
+    "bloomEnabled=false skips Bloom passes and uses only Tonemap (postProcessDrawCalls=1)",
+    noBloom.postProcessDrawCalls === 1 && noBloom.mainDrawCalls === 7 && uncaptured.length === 0,
+    noBloom,
+  );
+
   gpu.resize(160, 120);
   camera.aspect = gpu.aspect;
   camera.updateProjectionMatrix();
@@ -139,7 +148,7 @@ runScenario(async ({ check, data }) => {
   check(
     "canvas resize rebuilds HDR target + tonemap bind group and still draws 7 batches",
     resized.mainDrawCalls === 7 &&
-      resized.postProcessDrawCalls === 1 &&
+      resized.postProcessDrawCalls === 4 &&
       (renderer as any).hdrTarget.width === 160 &&
       (renderer as any).hdrTarget.height === 120 &&
       uncaptured.length === 0,

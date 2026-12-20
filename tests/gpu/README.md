@@ -18,6 +18,7 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
 | `renderer` | 7 个材质/贴图变体真实渲染、L4 `override` 特化与运行期贴图切换、L3 position-only 阴影与静态缓存、L2/绑定缓存（同 Geometry 7 个 draw 仅 3 次 vertex bind）、HDR target + `postProcessDrawCalls=1`、canvas resize 后 HDR target/tonemap bind group 重建、`renderer.stats` 汇总、无 validation/uncaptured error |
 | `gltf` | 真实 `DamagedHelmet.glb` 加载、fitModelToSize、两帧渲染、静态阴影跳过、`scene.dispose()` 触发 Material.adoptTextures → Texture2D.destroy（本次 5 张贴图）、无 error |
 | `hdr` | `TonemapPass` 真实 `rgba16float` → `rgba8unorm` 像素回读：0.18 经 ACES+sRGB 得到 141、alpha 0.5 透传为 128、HDR 4.0 输出 252 不溢出；无 validation error |
+| `bloom` | `BloomPass` 8×8 HDR 亮块 + Tonemap 像素回读：3 个 Bloom Pass、暗邻像素被提亮（26→201）、高阈值完全抑制光晕、关闭 Bloom 路径与无 Bloom 参考一致；无 validation error |
 | `ui` | 真实浏览器 DOM + FakeWorker 动态导入 `main.ts`：pointerdown/move/cancel 与 right pan/lostpointercapture 复位、worker error/messageerror/app-error toast、拖入 .glb、File.arrayBuffer 失败 toast、GPU device-lost 浮层 |
 | `benchmark` | 64 个共享 Geometry+Material 实例 + 12 个不同批组合的不透明物体 + 6 个透明物体；关视锥剔除；预热 4 帧后测 30 帧，并做 `sortOpaqueBatches` on/off A/B；输出 `renderer.stats` 中位数 |
 
@@ -41,7 +42,7 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
     "materialBindSwitches": 19
   },
   "unsorted": {
-    "medianCpuRenderMs": 0.4,
+    "medianCpuRenderMs": 0.5,
     "mainVertexBindCalls": 39,
     "mainIndexBindCalls": 13,
     "materialBindSwitches": 11
@@ -52,6 +53,7 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
 解读：
 
 - 稳态静态场景阴影缓存命中（`shadowDrawCalls=0`）；`shadowBatches=13` 为待绘制批次数。
+- 该 benchmark 默认 Bloom 开启：每帧另有 3 个 Bloom Pass + 1 个 Tonemap（`renderer.stats.postProcessDrawCalls=4`，summary 未列出该字段）；关闭 Bloom 时为 1。
 - L2 排序 + 绑定缓存把 main vertex/index bind 从 **39/13 降到 12/4**（含 skybox 后透明路径单独 reset 的 3/1），但按 Geometry 分组使 `materialBindSwitches` 从 11 增到 19——这是用更多材质绑定组切换换更少的顶点/索引绑定。
 - `cpuRenderMs` / `cpuEncodeMs` 是 CPU 墙钟中位数，不是 GPU timestamp-query；该合成场景很小，headless 计时噪声较大，**不要把它当作速度阈值或单次排序收益的证明**，只作为后续优化的可重复基线。
 

@@ -1,3 +1,4 @@
+import { UniformBuffer } from "../core/buffer";
 import { PipelineCache } from "../core/PipelineCache";
 import tonemapShaderCode from "../shaders/tonemap.wgsl?raw";
 
@@ -11,8 +12,13 @@ export class TonemapPass {
   private readonly pipelineLayout: GPUPipelineLayout;
   private readonly sampler: GPUSampler;
   private readonly pipeline: GPURenderPipeline;
+  private readonly fallbackBloomTexture: GPUTexture;
+  private readonly fallbackBloomView: GPUTextureView;
+  private readonly bloomSettings: UniformBuffer;
   private bindGroup: GPUBindGroup | null = null;
   private boundSourceView: GPUTextureView | null = null;
+  private boundBloomView: GPUTextureView | null = null;
+  private destroyed = false;
 
   constructor(
     device: GPUDevice,
@@ -34,6 +40,16 @@ export class TonemapPass {
           visibility: GPUShaderStage.FRAGMENT,
           sampler: { type: "filtering" },
         },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "float" },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: { type: "uniform" },
+        },
       ],
     });
     this.pipelineLayout = device.createPipelineLayout({
@@ -47,6 +63,24 @@ export class TonemapPass {
       addressModeU: "clamp-to-edge",
       addressModeV: "clamp-to-edge",
     });
+    this.fallbackBloomTexture = device.createTexture({
+      label: "Tonemap Fallback Bloom Texture",
+      size: [1, 1],
+      format: "rgba16float",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: this.fallbackBloomTexture },
+      new Uint8Array(8),
+      { bytesPerRow: 8, rowsPerImage: 1 },
+      [1, 1],
+    );
+    this.fallbackBloomView = this.fallbackBloomTexture.createView();
+    this.bloomSettings = new UniformBuffer(
+      device,
+      4,
+      "Tonemap Bloom Strength Settings",
+    );
     this.pipeline = pipelineCache.getRenderPipeline({
       label: "TonemapPipeline",
       layout: this.pipelineLayout,
@@ -67,18 +101,37 @@ export class TonemapPass {
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     targetView: GPUTextureView,
+    bloomView?: GPUTextureView,
+    bloomStrength = 0,
   ): void {
-    if (!this.bindGroup || this.boundSourceView !== sourceView) {
+    if (this.destroyed) {
+      throw new Error("TonemapPass 已销毁，无法 render");
+    }
+    const resolvedBloomView = bloomView ?? this.fallbackBloomView;
+    if (
+      !this.bindGroup ||
+      this.boundSourceView !== sourceView ||
+      this.boundBloomView !== resolvedBloomView
+    ) {
       this.bindGroup = this.device.createBindGroup({
         label: "Tonemap @group(0) bindGroup",
         layout: this.bindGroupLayout,
         entries: [
           { binding: 0, resource: sourceView },
           { binding: 1, resource: this.sampler },
+          { binding: 2, resource: resolvedBloomView },
+          { binding: 3, resource: { buffer: this.bloomSettings.buffer } },
         ],
       });
       this.boundSourceView = sourceView;
+      this.boundBloomView = resolvedBloomView;
     }
+
+    const strength = Number.isFinite(bloomStrength)
+      ? Math.max(0, bloomStrength)
+      : 0;
+    this.bloomSettings.set([strength, 0, 0, 0], 0);
+    this.bloomSettings.upload();
 
     const pass = encoder.beginRenderPass({
       label: "Tonemap Output Pass",
@@ -98,7 +151,12 @@ export class TonemapPass {
   }
 
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.bindGroup = null;
     this.boundSourceView = null;
+    this.boundBloomView = null;
+    this.bloomSettings.destroy();
+    this.fallbackBloomTexture.destroy();
   }
 }

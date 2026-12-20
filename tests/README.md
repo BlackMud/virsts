@@ -36,7 +36,7 @@ npm run test:gpu
 ```
 
 - 场景与基准说明见 [gpu/README.md](./gpu/README.md)；
-- 五个场景：`renderer`（统计/阴影缓存/L2/L3/L4/HDR 输出/resize）、`gltf`（真实头盔 + dispose 贴图释放）、`hdr`（ACES+sRGB 像素回读 / alpha 透传 / 高亮 clamp）、`ui`（pointer/worker/toast DOM 回归）、`benchmark`（多实例/多批次/透明场景 + 排序 A/B）；
+- 六个场景：`renderer`（统计/阴影缓存/L2/L3/L4/HDR 输出/Bloom 开关/resize）、`gltf`（真实头盔 + dispose 贴图释放）、`hdr`（ACES+sRGB 像素回读 / alpha 透传 / 高亮 clamp）、`bloom`（Bloom 像素回读：光晕提亮邻像素、高阈值抑制、关闭路径一致）、`ui`（pointer/worker/toast DOM 回归）、`benchmark`（多实例/多批次/透明场景 + 排序 A/B）；
 - 需要带可用 WebGPU 的 Chromium 浏览器；本机 Windows Edge 已验证，Linux CI runner 可能需要额外 Vulkan/软件 WebGPU 配置；
 - 失败检查或 validation/uncaptured error 会让命令以非 0 退出；目前尚未包含截图对比与 GPU timestamp-query。
 

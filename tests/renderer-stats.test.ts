@@ -71,12 +71,18 @@ test("ForwardRenderer.stats counts main/shadow commands and skips unchanged shad
   assert.equal(first.vertexBindCalls, 4);
   assert.equal(first.indexBindCalls, 2);
   assert.equal(first.pipelineSwitches, 2);
-  assert.equal(first.postProcessDrawCalls, 1);
+  assert.equal(first.postProcessDrawCalls, 4, "Bloom extract + blur H + blur V + tonemap");
   assert.ok(Number.isFinite(first.cpuRenderMs) && first.cpuRenderMs >= 0);
   assert.ok(Number.isFinite(first.cpuEncodeMs) && first.cpuEncodeMs >= 0);
-  assert.equal(dev.renderPasses.length, 3, "shadow + HDR main + tonemap passes on first frame");
-  assert.equal(dev.renderPasses[2].desc.label, "Tonemap Output Pass");
-  assert.equal(dev.renderPasses[2].drawCalls, 1, "tonemap full-screen triangle is one draw");
+  assert.equal(dev.renderPasses.length, 6, "shadow + HDR main + 3 Bloom passes + tonemap on first frame");
+  assert.equal(dev.renderPasses.at(-1).desc.label, "Tonemap Output Pass");
+  assert.equal(dev.renderPasses.at(-1).drawCalls, 1, "tonemap full-screen triangle is one draw");
+  const bloomPasses = dev.renderPasses.filter((p: any) => p.desc.label?.startsWith("Bloom "));
+  assert.deepEqual(
+    bloomPasses.map((p: any) => p.desc.label),
+    ["Bloom Extract Pass", "Bloom Blur Horizontal Pass", "Bloom Blur Vertical Pass"],
+  );
+  assert.ok(bloomPasses.every((p: any) => p.drawCalls === 1));
   const tonemapPipeline = dev.createdRenderPipelines.find(
     (desc: any) => desc.label === "TonemapPipeline",
   );
@@ -103,7 +109,7 @@ test("ForwardRenderer.stats counts main/shadow commands and skips unchanged shad
   renderer.render(scene, camera);
   const second = { ...renderer.stats };
   assert.equal(renderer.stats, statsRef, "stats object is reused");
-  assert.equal(dev.renderPasses.length, 5, "static shadow cache skips shadow but HDR main + tonemap still run");
+  assert.equal(dev.renderPasses.length, 11, "static shadow cache skips shadow but HDR main + 3 Bloom + tonemap still run");
   assert.equal(second.shadowDrawCalls, 0);
   assert.equal(second.shadowVertexBindCalls, 0);
   assert.equal(second.shadowIndexBindCalls, 0);
@@ -115,7 +121,15 @@ test("ForwardRenderer.stats counts main/shadow commands and skips unchanged shad
   assert.equal(second.vertexBindCalls, 3);
   assert.equal(second.indexBindCalls, 1);
   assert.equal(second.pipelineSwitches, 1);
-  assert.equal(second.postProcessDrawCalls, 1);
+  assert.equal(second.postProcessDrawCalls, 4);
+
+  renderer.bloomEnabled = false;
+  renderer.render(scene, camera);
+  const noBloom = { ...renderer.stats };
+  assert.equal(noBloom.postProcessDrawCalls, 1, "bloomEnabled=false skips all Bloom passes");
+  assert.equal(dev.renderPasses.length, 13, "disabled Bloom adds only HDR main + tonemap passes");
+  assert.equal(noBloom.shadowDrawCalls, 0);
+  renderer.bloomEnabled = true;
 });
 
 test("L2 opaque sorting reduces pipeline switches by grouping actual pipeline variants", () => {

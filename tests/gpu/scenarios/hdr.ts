@@ -3,6 +3,7 @@ import { runScenario } from "../harness.ts";
 import { GPUContext } from "../../../src/core/GPUContext.ts";
 import { PipelineCache } from "../../../src/core/PipelineCache.ts";
 import { TonemapPass } from "../../../src/renderer/TonemapPass.ts";
+import { floatToHalf } from "../half.ts";
 
 function acesFilmic(x: number): number {
   const v = Math.max(x, 0);
@@ -12,23 +13,6 @@ function acesFilmic(x: number): number {
 function linearToSrgb(x: number): number {
   const c = Math.min(1, Math.max(0, x));
   return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
-}
-
-function floatToHalf(value: number): number {
-  const f32 = new Float32Array([value]);
-  const bits = new Uint32Array(f32.buffer)[0] ?? 0;
-  const sign = (bits >>> 16) & 0x8000;
-  const exponent = (bits >>> 23) & 0xff;
-  const mantissa = bits & 0x7fffff;
-  if (exponent === 0xff) return sign | (mantissa ? 0x7e00 : 0x7c00);
-  const halfExponent = exponent - 127 + 15;
-  if (halfExponent >= 31) return sign | 0x7c00;
-  if (halfExponent <= 0) {
-    if (halfExponent < -10) return sign;
-    const m = (mantissa | 0x800000) >> (1 - halfExponent + 13);
-    return sign | m;
-  }
-  return sign | (halfExponent << 10) | (mantissa >>> 13);
 }
 
 runScenario(async ({ check, data }) => {
