@@ -56,6 +56,8 @@ export interface GLTFMaterialContext {
   unlit: boolean;
   doubleSided: boolean;
   transparent: boolean;
+  /** glTF alphaMode=MASK 的 alphaCutoff（0 表示未启用 alpha test） */
+  alphaCutoff: number;
 }
 
 // 允许外部传入自定义材质创建函数；如果不传则使用内置智能匹配
@@ -104,6 +106,7 @@ interface GLTFJson {
     name?: string;
     doubleSided?: boolean;
     alphaMode?: "OPAQUE" | "MASK" | "BLEND";
+    alphaCutoff?: number;
     extensions?: Record<string, unknown>;
     emissiveFactor?: [number, number, number];
     emissiveTexture?: { index: number };
@@ -119,7 +122,14 @@ interface GLTFJson {
   }>;
 
   // 纹理缓冲区
-  textures?: Array<{ source?: number }>;
+  textures?: Array<{ source?: number; sampler?: number }>;
+  samplers?: Array<{
+    name?: string;
+    magFilter?: number;
+    minFilter?: number;
+    wrapS?: number;
+    wrapT?: number;
+  }>;
 
   // 贴图
   images?: Array<{
@@ -244,20 +254,26 @@ export class GLTFLoader {
       throw new Error(`加载 GLB 失败 (${response.status}): ${url}`);
     }
     const arrayBuffer = await response.arrayBuffer();
-    return this.parseGLB(arrayBuffer, materialFactory);
+    return this.parseGLB(arrayBuffer, materialFactory, url);
   }
 
   /**
    * 解析 GLB 文件的 ArrayBuffer 并构建 Node3D 场景
    * @param buffer - GLB 文件的 ArrayBuffer
+   * @param materialFactory - 可选自定义材质工厂
+   * @param baseUrl - 可选 GLB 所在 URL，用于解析 image.uri 的相对路径
    * @throws 如果 GLB 文件无效或缺少必要的数据块
    */
   public async parseGLB(
     buffer: ArrayBuffer,
     materialFactory?: GLTFMaterialFactory,
+    baseUrl?: string,
   ): Promise<Node3D> {
     // 创建模型数据的视图
     const view = new DataView(buffer);
+    if (buffer.byteLength < 12) {
+      throw new Error(`无效的 GLB 文件：长度不足 12 字节 (${buffer.byteLength})`);
+    }
 
     // 获取头部的magic 字节索引编号0， 1个unit32 占4字节
     const magic = view.getUint32(0, true);
@@ -276,9 +292,20 @@ export class GLTFLoader {
     let jsonChunk: GLTFJson | null = null; //数据块0
     let binChunk: Uint8Array | null = null; //数据块1
     while (offset < buffer.byteLength) {
+      if (offset + 8 > buffer.byteLength) {
+        throw new Error(
+          `GLB 数据块头越界：offset=${offset}, bufferLength=${buffer.byteLength}`,
+        );
+      }
       const chunkLength = view.getUint32(offset, true); // 从字节索引编号12开始，第一个unit32 4字节 记录的是数据块的总字节长度
       const chunkType = view.getUint32(offset + 4, true); // 第二个unit32 记录了数据块的类型
-      const chunkData = new Uint8Array(buffer, offset + 8, chunkLength); //创建一个unit8 buffer用来存储块数据
+      const dataStart = offset + 8;
+      if (chunkLength > buffer.byteLength - dataStart) {
+        throw new Error(
+          `GLB 数据块长度越界：chunkLength=${chunkLength}, 剩余=${buffer.byteLength - dataStart}`,
+        );
+      }
+      const chunkData = new Uint8Array(buffer, dataStart, chunkLength); //创建一个unit8 buffer用来存储块数据
 
       // 解析数据块，判断是json格式参数还是bin格式
       if (chunkType === 0x4e4f534a) {
@@ -288,14 +315,14 @@ export class GLTFLoader {
         binChunk = chunkData;
       }
 
-      offset += 8 + chunkLength;
+      offset = dataStart + chunkLength;
     }
 
     if (!jsonChunk || !binChunk) {
       throw new Error("GLB 文件缺少必要的 JSON 或 BIN 数据块");
     }
 
-    return this.buildScene(jsonChunk, binChunk, materialFactory);
+    return this.buildScene(jsonChunk, binChunk, materialFactory, baseUrl);
   }
 
   /**
@@ -308,83 +335,316 @@ export class GLTFLoader {
     gltf: GLTFJson,
     bin: Uint8Array,
     materialFactory?: GLTFMaterialFactory,
+    baseUrl?: string,
   ): Promise<Node3D> {
-    // 1. 贴图按需解码：只有被材质实际引用的图片才会创建 GPU 纹理。
-    //    以 image 索引为粒度缓存，多个材质 / 贴图槽位引用同一张图片时共享同一个 Texture2D。
-    const textureCache = new Map<number, Texture2D | null>();
+    const ownedTextures = new Set<Texture2D>();
+    const ownedGeometries = new Set<Geometry>();
+    const ownedMaterials = new Set<Material>();
+    const ownedBitmaps: ImageBitmap[] = [];
+    try {
+      return await this.buildSceneInternal(
+        gltf,
+        bin,
+        materialFactory,
+        baseUrl,
+        ownedTextures,
+        ownedGeometries,
+        ownedMaterials,
+        ownedBitmaps,
+      );
+    } catch (error) {
+      // 加载失败：释放本次已经创建的纹理 / 几何体 / 内置材质，避免半成品 GPU 资源泄漏
+      for (const material of ownedMaterials) material.destroy();
+      for (const texture of ownedTextures) texture.destroy();
+      for (const geometry of ownedGeometries) geometry.destroy();
+      throw error;
+    } finally {
+      for (const bitmap of ownedBitmaps) bitmap.close();
+    }
+  }
 
-    const getTexture = async (
+  private async buildSceneInternal(
+    gltf: GLTFJson,
+    bin: Uint8Array,
+    materialFactory?: GLTFMaterialFactory,
+    baseUrl?: string,
+    ownedTextures: Set<Texture2D> = new Set(),
+    ownedGeometries: Set<Geometry> = new Set(),
+    ownedMaterials: Set<Material> = new Set(),
+    ownedBitmaps: ImageBitmap[] = [],
+  ): Promise<Node3D> {
+    // 仅处理当前 scene 可达节点引用的 mesh / material，避免为不可达资源解码贴图或创建几何体
+    const sceneIdx = gltf.scene ?? 0;
+    const sceneDef = gltf.scenes?.at(sceneIdx);
+    const usedMeshIndices = new Set<number>();
+    const visitedNodeIndices = new Set<number>();
+    const nodeStack: number[] = [...(sceneDef?.nodes ?? [])];
+    while (nodeStack.length > 0) {
+      const nodeIdx = nodeStack.pop();
+      if (nodeIdx === undefined || visitedNodeIndices.has(nodeIdx)) continue;
+      visitedNodeIndices.add(nodeIdx);
+      const nodeDef = gltf.nodes?.at(nodeIdx);
+      if (!nodeDef) continue;
+      if (nodeDef.mesh !== undefined) usedMeshIndices.add(nodeDef.mesh);
+      if (nodeDef.children) {
+        for (const childIdx of nodeDef.children) nodeStack.push(childIdx);
+      }
+    }
+    const usedMaterialIndices = new Set<number>();
+    for (const meshIdx of usedMeshIndices) {
+      const meshDef = gltf.meshes?.at(meshIdx);
+      if (!meshDef) continue;
+      for (const prim of meshDef.primitives) {
+        if (prim.material !== undefined) {
+          usedMaterialIndices.add(prim.material);
+        }
+      }
+    }
+
+    // 1. 收集当前 scene 可达材质会用到的贴图源，同一 source 只解码一次，并并发执行解码。
+    const usedTextureRefs: Array<{
+      index: number;
+      colorSpace: "srgb" | "linear";
+    }> = [];
+    for (const matIdx of usedMaterialIndices) {
+      const matDef = gltf.materials?.at(matIdx);
+      if (!matDef) continue;
+      const pbr = matDef.pbrMetallicRoughness;
+      const isUnlit = Boolean(matDef.extensions?.["KHR_materials_unlit"]);
+      const pushRef = (
+        index: number | undefined,
+        colorSpace: "srgb" | "linear",
+      ) => {
+        if (index !== undefined) usedTextureRefs.push({ index, colorSpace });
+      };
+      pushRef(pbr?.baseColorTexture?.index, "srgb");
+      if (!isUnlit) {
+        pushRef(pbr?.metallicRoughnessTexture?.index, "linear");
+        pushRef(matDef.normalTexture?.index, "linear");
+        pushRef(matDef.emissiveTexture?.index, "srgb");
+        pushRef(matDef.occlusionTexture?.index, "linear");
+      }
+    }
+    const usedSourceIndices = new Set<number>();
+    for (const ref of usedTextureRefs) {
+      const sourceIndex = gltf.textures?.at(ref.index)?.source;
+      if (sourceIndex !== undefined) usedSourceIndices.add(sourceIndex);
+    }
+
+    const bitmapCache = new Map<number, ImageBitmap | null>();
+    const decodeSourceImage = async (sourceIndex: number): Promise<void> => {
+      const imgDef = gltf.images?.at(sourceIndex);
+      if (!imgDef) {
+        bitmapCache.set(sourceIndex, null);
+        return;
+      }
+      let blob: Blob;
+      if (imgDef.bufferView !== undefined) {
+        const bv = gltf.bufferViews?.at(imgDef.bufferView);
+        if (!bv) {
+          bitmapCache.set(sourceIndex, null);
+          return;
+        }
+        const byteOffset = bv.byteOffset ?? 0;
+        const slice = bin.slice(byteOffset, byteOffset + bv.byteLength);
+        blob = new Blob([slice], { type: imgDef.mimeType ?? "image/png" });
+      } else if (imgDef.uri) {
+        // 支持 data URI 与相对 / 绝对外部图片 URI；load(url) 时以 GLB 地址作为相对路径基准
+        let url = imgDef.uri;
+        if (baseUrl && !url.startsWith("data:")) {
+          let resolvedBase = baseUrl;
+          if (typeof globalThis.location !== "undefined") {
+            try {
+              // load('models/scene.glb') 这类相对 GLB 地址先基于页面 / Worker URL 解析成绝对地址
+              resolvedBase = new URL(baseUrl, globalThis.location.href).href;
+            } catch {
+              // 保留原 baseUrl
+            }
+          }
+          try {
+            url = new URL(url, resolvedBase).href;
+          } catch {
+            // 非法 baseUrl（如非绝对 URL）时保留原始 uri，交给 fetch 处理
+          }
+        }
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(
+            `GLTF image ${sourceIndex} 加载失败 (${response.status}): ${imgDef.uri}`,
+          );
+        }
+        blob = await response.blob();
+      } else {
+        bitmapCache.set(sourceIndex, null);
+        return;
+      }
+      const bitmap = await createImageBitmap(blob);
+      bitmapCache.set(sourceIndex, bitmap);
+      ownedBitmaps.push(bitmap);
+    };
+    const decodeResults = await Promise.allSettled(
+      Array.from(usedSourceIndices, (sourceIndex) =>
+        decodeSourceImage(sourceIndex),
+      ),
+    );
+    const failedDecode = decodeResults.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (failedDecode) throw failedDecode.reason;
+
+    // 2. 纹理按 (source + format + glTF sampler 配置) 缓存。
+    //    颜色贴图用 sRGB 格式（采样自动解码为线性），数据贴图用线性 rgba8unorm；
+    //    同一图片若使用不同 sampler，会创建各自带正确采样器描述符的 Texture2D。
+    const textureCache = new Map<string, Texture2D | null>();
+
+    const resolveSampler = (samplerIndex: number | undefined) => {
+      const def =
+        samplerIndex !== undefined ? gltf.samplers?.at(samplerIndex) : undefined;
+      const magValue = def?.magFilter ?? 9729; // glTF 默认 LINEAR
+      const minValue = def?.minFilter ?? 9987; // glTF 默认 LINEAR_MIPMAP_LINEAR
+      const wrapS = def?.wrapS ?? 10497; // glTF 默认 REPEAT
+      const wrapT = def?.wrapT ?? 10497;
+      const toAddressMode = (value: number): GPUAddressMode =>
+        value === 33071
+          ? "clamp-to-edge"
+          : value === 33648
+            ? "mirror-repeat"
+            : "repeat";
+      const magFilter: GPUFilterMode = magValue === 9728 ? "nearest" : "linear";
+      let minFilter: GPUFilterMode = "linear";
+      let mipmapFilter: GPUFilterMode = "linear";
+      let generateMipmaps = true;
+      switch (minValue) {
+        case 9728: // NEAREST
+          minFilter = "nearest";
+          mipmapFilter = "nearest";
+          generateMipmaps = false;
+          break;
+        case 9729: // LINEAR
+          minFilter = "linear";
+          mipmapFilter = "nearest";
+          generateMipmaps = false;
+          break;
+        case 9984: // NEAREST_MIPMAP_NEAREST
+          minFilter = "nearest";
+          mipmapFilter = "nearest";
+          break;
+        case 9985: // LINEAR_MIPMAP_NEAREST
+          minFilter = "linear";
+          mipmapFilter = "nearest";
+          break;
+        case 9986: // NEAREST_MIPMAP_LINEAR
+          minFilter = "nearest";
+          mipmapFilter = "linear";
+          break;
+        default: // 9987 LINEAR_MIPMAP_LINEAR（或未知值按默认处理）
+          minFilter = "linear";
+          mipmapFilter = "linear";
+          generateMipmaps = true;
+          break;
+      }
+      const addressModeU = toAddressMode(wrapS);
+      const addressModeV = toAddressMode(wrapT);
+      const sampler: GPUSamplerDescriptor = {
+        magFilter,
+        minFilter,
+        mipmapFilter,
+        addressModeU,
+        addressModeV,
+      };
+      return {
+        sampler,
+        generateMipmaps,
+        key: `${magFilter}|${minFilter}|${mipmapFilter}|${addressModeU}|${addressModeV}`,
+      };
+    };
+
+    const getTexture = (
       textureIndex: number | undefined,
-    ): Promise<Texture2D | null> => {
+      colorSpace: "srgb" | "linear" = "linear",
+    ): Texture2D | null => {
       if (textureIndex === undefined) return null;
       const texDef = gltf.textures?.at(textureIndex);
-      const sourceIndex = texDef?.source;
+      if (!texDef) return null;
+      const sourceIndex = texDef.source;
       if (sourceIndex === undefined) return null;
 
-      if (textureCache.has(sourceIndex)) {
-        return textureCache.get(sourceIndex) ?? null;
+      const format: GPUTextureFormat =
+        colorSpace === "srgb" ? "rgba8unorm-srgb" : "rgba8unorm";
+      const samplerInfo = resolveSampler(texDef.sampler);
+      const cacheKey = `${sourceIndex}:${format}:${samplerInfo.key}`;
+      if (textureCache.has(cacheKey)) {
+        return textureCache.get(cacheKey) ?? null;
       }
-
-      const imgDef = gltf.images?.at(sourceIndex);
-      if (!imgDef || imgDef.bufferView === undefined || !gltf.bufferViews) {
-        textureCache.set(sourceIndex, null);
+      const bitmap = bitmapCache.get(sourceIndex);
+      if (!bitmap) {
+        textureCache.set(cacheKey, null);
         return null;
       }
-      const bv = gltf.bufferViews.at(imgDef.bufferView);
-      if (!bv) {
-        textureCache.set(sourceIndex, null);
-        return null;
-      }
-
-      const byteOffset = bv.byteOffset ?? 0;
-      const slice = bin.slice(byteOffset, byteOffset + bv.byteLength);
-      const blob = new Blob([slice], {
-        type: imgDef.mimeType ?? "image/png",
+      const tex = Texture2D.fromImageBitmap(this.device, bitmap, {
+        generateMipmaps: samplerInfo.generateMipmaps,
+        format,
+        sampler: samplerInfo.sampler,
+        label: `GLTF image ${sourceIndex} (${format})`,
       });
-      const bitmap = await createImageBitmap(blob);
-      let tex: Texture2D;
-      try {
-        tex = Texture2D.fromImageBitmap(this.device, bitmap, {
-          generateMipmaps: true,
-          label: `GLTF image ${sourceIndex}`,
-        });
-      } finally {
-        bitmap.close();
-      }
-      textureCache.set(sourceIndex, tex);
+      textureCache.set(cacheKey, tex);
+      ownedTextures.add(tex);
       return tex;
     };
 
-    // 2. 构建材质列表：完整读取 glTF 的 PBR 因子与贴图
-    const loadedMaterials: Material[] = [];
+    // 3. 构建材质列表：完整读取 glTF 的 PBR 因子与贴图
+    const loadedMaterials: Array<Material | undefined> = [];
     if (gltf.materials) {
-      for (const matDef of gltf.materials) {
+      for (let matIdx = 0; matIdx < gltf.materials.length; matIdx++) {
+        // 当前 scene 未引用到的材质：不加载贴图、不创建材质
+        if (!usedMaterialIndices.has(matIdx)) continue;
+        const matDef = gltf.materials[matIdx];
+        if (!matDef) continue;
         const pbr = matDef.pbrMetallicRoughness;
         const defaultColor: [number, number, number, number] = [1, 1, 1, 1]; // 默认baseColor
         const colorFactor = pbr?.baseColorFactor ?? defaultColor;
         const metallic = pbr?.metallicFactor ?? 1.0;
         const roughness = pbr?.roughnessFactor ?? 1.0;
         const isUnlit = Boolean(matDef.extensions?.["KHR_materials_unlit"]);
+        const alphaMode = matDef.alphaMode ?? "OPAQUE";
+        const alphaCutoff =
+          alphaMode === "MASK"
+            ? Math.min(1, Math.max(0, matDef.alphaCutoff ?? 0.5))
+            : 0;
 
-        const baseMap = await getTexture(pbr?.baseColorTexture?.index);
+        const baseMap = getTexture(pbr?.baseColorTexture?.index, "srgb");
 
         // Unlit 材质只使用基础色贴图，其余 PBR 贴图不加载，避免无谓的显存占用
         const metallicRoughnessMap = isUnlit
           ? null
-          : await getTexture(pbr?.metallicRoughnessTexture?.index);
+          : getTexture(pbr?.metallicRoughnessTexture?.index, "linear");
         const normalMap = isUnlit
           ? null
-          : await getTexture(matDef.normalTexture?.index);
+          : getTexture(matDef.normalTexture?.index, "linear");
         const emissiveMap = isUnlit
           ? null
-          : await getTexture(matDef.emissiveTexture?.index);
+          : getTexture(matDef.emissiveTexture?.index, "srgb");
         const occlusionMap = isUnlit
           ? null
-          : await getTexture(matDef.occlusionTexture?.index);
+          : getTexture(matDef.occlusionTexture?.index, "linear");
 
         const emissiveFactor = matDef.emissiveFactor;
+        const emissiveStrengthValue = (
+          matDef.extensions?.["KHR_materials_emissive_strength"] as
+            | { emissiveStrength?: number }
+            | undefined
+        )?.emissiveStrength;
+        const emissiveStrength =
+          typeof emissiveStrengthValue === "number" &&
+          Number.isFinite(emissiveStrengthValue)
+            ? Math.max(0, emissiveStrengthValue)
+            : 1;
         const emissiveColor: [number, number, number] = emissiveFactor
-          ? [emissiveFactor[0], emissiveFactor[1], emissiveFactor[2]]
+          ? [
+              emissiveFactor[0] * emissiveStrength,
+              emissiveFactor[1] * emissiveStrength,
+              emissiveFactor[2] * emissiveStrength,
+            ]
           : [0, 0, 0];
 
         const ctx: GLTFMaterialContext = {
@@ -402,7 +662,8 @@ export class GLTFLoader {
           occlusionStrength: matDef.occlusionTexture?.strength ?? 1.0,
           unlit: isUnlit,
           doubleSided: Boolean(matDef.doubleSided),
-          transparent: matDef.alphaMode === "BLEND",
+          transparent: alphaMode === "BLEND",
+          alphaCutoff,
         };
 
         // 如果外部传了自定义工厂，优先用外部的；否则使用内置 PBR 默认工厂
@@ -410,8 +671,9 @@ export class GLTFLoader {
           ? materialFactory(ctx)
           : this.createDefaultMaterial(ctx);
 
+        if (!materialFactory) ownedMaterials.add(mat);
         mat.name = ctx.name;
-        loadedMaterials.push(mat);
+        loadedMaterials[matIdx] = mat;
       }
     }
 
@@ -424,18 +686,24 @@ export class GLTFLoader {
       metallic: 0.0,
       roughness: 1.0,
     });
+    ownedMaterials.add(defaultMaterial);
 
-    // 3. 构建网格列表
+    // 4. 构建网格列表
     const loadedMeshes: Array<
-      Array<{ geometry: Geometry; material: Material }>
+      Array<{ geometry: Geometry; material: Material }> | undefined
     > = [];
     if (gltf.meshes) {
-      for (const meshDef of gltf.meshes) {
+      for (let meshIdx = 0; meshIdx < gltf.meshes.length; meshIdx++) {
+        // 当前 scene 未引用到的 mesh：不构建几何体
+        if (!usedMeshIndices.has(meshIdx)) continue;
+        const meshDef = gltf.meshes[meshIdx];
+        if (!meshDef) continue;
         const primitives: Array<{ geometry: Geometry; material: Material }> =
           [];
 
         for (const prim of meshDef.primitives) {
           const geo = new Geometry(this.device);
+          ownedGeometries.add(geo);
 
           const posAccIdx = prim.attributes["POSITION"];
           if (posAccIdx !== undefined) {
@@ -476,7 +744,7 @@ export class GLTFLoader {
           primitives.push({ geometry: geo, material: mat });
         }
 
-        loadedMeshes.push(primitives);
+        loadedMeshes[meshIdx] = primitives;
       }
     }
 
@@ -529,8 +797,6 @@ export class GLTFLoader {
       return node;
     };
 
-    const sceneIdx = gltf.scene ?? 0;
-    const sceneDef = gltf.scenes?.at(sceneIdx);
     if (sceneDef?.nodes) {
       for (const rootIdx of sceneDef.nodes) {
         rootNode.add(buildNode(rootIdx));
@@ -696,6 +962,7 @@ export class GLTFLoader {
       map: ctx.map,
       cullMode: (ctx.doubleSided ? "none" : "back") as GPUCullMode,
       transparent: ctx.transparent,
+      alphaCutoff: ctx.alphaCutoff,
     };
 
     // KHR_materials_unlit：无光照基础材质

@@ -87,9 +87,13 @@ async function startRobotArm(
     .setScale(0.25, 1.6, 0.25);
   elbowJoint.add(forearmMesh);
 
+  let lastTimeMs: number | null = null;
   function animate(timeMs: number): void {
     if (!gpu || !camera || !controls) return;
     const t = timeMs * 0.001;
+    const dt =
+      lastTimeMs === null ? 0 : (timeMs - lastTimeMs) * 0.001;
+    lastTimeMs = timeMs;
 
     // 1. 底座转盘：绕 Y 轴左右扫动
     turretRoot.setRotation(0, Math.sin(t * 0.8) * 1.2, 0);
@@ -100,7 +104,7 @@ async function startRobotArm(
     // 3. 肘关节：绕 X 轴弯曲（自动继承了底座的 Y 旋转 + 肩关节的 X 旋转！）
     elbowJoint.setRotation(0.5 + Math.sin(t * 2.5) * 0.7, 0, 0);
 
-    controls.update();
+    controls.update(dt);
     renderer.render(scene, camera);
     requestAnimationFrame(animate);
   }

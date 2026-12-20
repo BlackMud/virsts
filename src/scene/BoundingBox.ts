@@ -88,40 +88,85 @@ export class Box3 {
   }
 
   /**
-   * 精确计算整棵 Node3D 子树在其自身局部空间下的 AABB 包围盒
+   * 计算整棵 Node3D 子树在其自身局部空间下的 AABB 包围盒。
+   * 默认使用每个 Mesh 已缓存的局部 AABB 变换 8 个角点，速度远快于逐顶点扫描，
+   * 结果是保守包围盒（旋转后的网格会比真实紧致 AABB 略大，作为剔除/适配完全够用）。
+   * 只有确实需要紧致 AABB 时才传 precise=true 回退到逐顶点变换。
    */
-  setFromObject(root: Node3D): this {
+  setFromObject(root: Node3D, precise = false): this {
     this.makeEmpty();
     // 确保整棵子树的 worldMatrix 最新
     root.updateWorldMatrix(true, true);
 
     const invRootWorld = mat4.invert(root.worldMatrix);
     const relMatrix = mat4.create();
-    const tempVec = vec3.create();
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
 
     root.traverse((node) => {
       if (!(node instanceof Mesh)) return;
       const positions = node.geometry.getPositions();
-      if (!positions) return;
+      if (!positions || positions.length === 0) return;
 
       // 计算子 Mesh 相对于 root 节点的局部变换矩阵
       mat4.multiply(invRootWorld, node.worldMatrix, relMatrix);
+      const m0 = relMatrix[0], m1 = relMatrix[1], m2 = relMatrix[2];
+      const m4 = relMatrix[4], m5 = relMatrix[5], m6 = relMatrix[6];
+      const m8 = relMatrix[8], m9 = relMatrix[9], m10 = relMatrix[10];
+      const m12 = relMatrix[12], m13 = relMatrix[13], m14 = relMatrix[14];
 
-      for (let i = 0; i < positions.length; i += 3) {
-        const vx = positions.at(i) ?? 0;
-        const vy = positions.at(i + 1) ?? 0;
-        const vz = positions.at(i + 2) ?? 0;
+      if (precise) {
+        // 紧致路径：逐顶点做相对变换，直接标量 min/max，避免 Vec3 中间对象与函数调用
+        for (let i = 0; i < positions.length; i += 3) {
+          const x = positions[i] ?? 0;
+          const y = positions[i + 1] ?? 0;
+          const z = positions[i + 2] ?? 0;
+          const tx = m0 * x + m4 * y + m8 * z + m12;
+          const ty = m1 * x + m5 * y + m9 * z + m13;
+          const tz = m2 * x + m6 * y + m10 * z + m14;
+          if (tx < minX) minX = tx;
+          if (ty < minY) minY = ty;
+          if (tz < minZ) minZ = tz;
+          if (tx > maxX) maxX = tx;
+          if (ty > maxY) maxY = ty;
+          if (tz > maxZ) maxZ = tz;
+        }
+        return;
+      }
 
-        vec3.set(vx, vy, vz, tempVec);
-        vec3.transformMat4(tempVec, relMatrix, tempVec);
-        this.expandByPoint(
-          tempVec.at(0) ?? 0,
-          tempVec.at(1) ?? 0,
-          tempVec.at(2) ?? 0,
-        );
+      // 快速路径：局部 AABB 的 8 个角点经相对矩阵变换后合并（保守但 O(8)）
+      const box = node.geometry.boundingBox;
+      if (box.isEmpty()) return;
+      const bx0 = box.min.at(0) ?? 0;
+      const by0 = box.min.at(1) ?? 0;
+      const bz0 = box.min.at(2) ?? 0;
+      const bx1 = box.max.at(0) ?? 0;
+      const by1 = box.max.at(1) ?? 0;
+      const bz1 = box.max.at(2) ?? 0;
+      for (let corner = 0; corner < 8; corner++) {
+        const x = corner & 1 ? bx1 : bx0;
+        const y = corner & 2 ? by1 : by0;
+        const z = corner & 4 ? bz1 : bz0;
+        const tx = m0 * x + m4 * y + m8 * z + m12;
+        const ty = m1 * x + m5 * y + m9 * z + m13;
+        const tz = m2 * x + m6 * y + m10 * z + m14;
+        if (tx < minX) minX = tx;
+        if (ty < minY) minY = ty;
+        if (tz < minZ) minZ = tz;
+        if (tx > maxX) maxX = tx;
+        if (ty > maxY) maxY = ty;
+        if (tz > maxZ) maxZ = tz;
       }
     });
 
+    if (minX <= maxX && minY <= maxY && minZ <= maxZ) {
+      vec3.set(minX, minY, minZ, this.min);
+      vec3.set(maxX, maxY, maxZ, this.max);
+    }
     return this;
   }
 }
@@ -129,9 +174,14 @@ export class Box3 {
 /**
  * 一键自动居中并缩放任意 3D 模型到指定尺寸（例如 targetSize = 2.0 米）
  * 返回外层包装容器 Node3D，旋转或移动该容器即可围绕模型真实几何中心平滑变换
+ * 注意：会覆盖 model 根节点原有的 position / scale（其子节点变换保留）；precise=true 才回退逐顶点紧致 AABB。
  */
-export function fitModelToSize(model: Node3D, targetSize = 2.0): Node3D {
-  const box = new Box3().setFromObject(model);
+export function fitModelToSize(
+  model: Node3D,
+  targetSize = 2.0,
+  precise = false,
+): Node3D {
+  const box = new Box3().setFromObject(model, precise);
   const wrapper = new Node3D();
   wrapper.name = `${model.name || "Model"}_AutoFitWrapper`;
   wrapper.add(model);

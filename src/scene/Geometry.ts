@@ -70,6 +70,9 @@ export class Geometry {
   // 局部包围盒
   private _boundingBox: Box3 | null = null;
 
+  /** 几何数据/布局版本：setAttribute / updateAttribute / setIndex 成功时递增，供阴影等下游缓存失效判断 */
+  public version = 0;
+
   constructor(device: GPUDevice) {
     this.device = device;
   }
@@ -95,13 +98,34 @@ export class Geometry {
     itemSize: number,
     customLocation?: number,
   ): this {
-    if (name === "position") {
-      this.positionData = data; // 记录cpu端顶点位置信息便于计算天包围盒
-      this._boundingBox = null; // 顶点更新时使旧包围盒失效
+    if (!Number.isInteger(itemSize) || itemSize < 1 || itemSize > 4) {
+      throw new RangeError(
+        `setAttribute("${name}") 的 itemSize 必须是 1–4 的整数，当前为 ${itemSize}`,
+      );
+    }
+    if (data.length % itemSize !== 0) {
+      throw new RangeError(
+        `setAttribute("${name}") 的 data.length ${data.length} 必须能被 itemSize ${itemSize} 整除`,
+      );
+    }
+    const vertexCount = data.length / itemSize;
+    for (const [otherName, entry] of this.attributes) {
+      if (otherName === name) continue;
+      const otherCount = entry.buffer.vertexCount;
+      if (!Number.isInteger(otherCount) || otherCount !== vertexCount) {
+        throw new RangeError(
+          `setAttribute("${name}") 顶点数 ${vertexCount} 与属性 "${otherName}" 的顶点数 ${otherCount} 不一致`,
+        );
+      }
     }
     const shaderLocation = customLocation ?? ATTRIBUTE_LOCATIONS[name];
     if (shaderLocation === undefined) {
       throw new Error(`未知的顶点属性 "${name}"，请传入 customLocation`);
+    }
+
+    if (name === "position") {
+      this.positionData = data; // 记录cpu端顶点位置信息便于计算天包围盒
+      this._boundingBox = null; // 顶点更新时使旧包围盒失效
     }
 
     const arrayStride = itemSize * 4; //计算步长
@@ -150,6 +174,7 @@ export class Geometry {
 
     // 将缓冲布局的标记设置为true
     this.isLayoutDirty = true;
+    this.version++;
     return this;
   }
 
@@ -186,6 +211,7 @@ export class Geometry {
       this.positionData = data;
       this._boundingBox = null;
     }
+    this.version++;
     return this;
   }
 
@@ -196,10 +222,29 @@ export class Geometry {
    * @returns this
    */
   setIndex(indices: Uint16Array | Uint32Array): this {
+    if (indices.length > 0) {
+      const firstAttr = this.attributes.values().next().value as
+        | VertexAttributeEntry
+        | undefined;
+      if (firstAttr) {
+        const vertexCount = firstAttr.buffer.vertexCount;
+        let maxIndex = -1;
+        for (let i = 0; i < indices.length; i++) {
+          const index = indices[i] ?? 0;
+          if (index > maxIndex) maxIndex = index;
+        }
+        if (maxIndex >= vertexCount) {
+          throw new RangeError(
+            `setIndex 索引越界：最大索引 ${maxIndex}，当前顶点数 ${vertexCount}`,
+          );
+        }
+      }
+    }
     if (this.indexBuffer) {
       this.indexBuffer.destroy();
     }
     this.indexBuffer = new IndexBuffer(this.device, indices, "geometry_index");
+    this.version++;
     return this;
   }
 
@@ -271,21 +316,41 @@ export class Geometry {
    */
   get boundingBox(): Box3 {
     if (!this._boundingBox) {
-      this._boundingBox = new Box3();
+      const box = new Box3();
       const data = this.positionData;
       if (data) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let minZ = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let maxZ = -Infinity;
         for (let i = 0; i < data.length; i += 3) {
-          const x = data.at(i) ?? 0;
-          const y = data.at(i + 1) ?? 0;
-          const z = data.at(i + 2) ?? 0;
-          this._boundingBox.expandByPoint(x, y, z);
+          const x = data[i] ?? 0;
+          const y = data[i + 1] ?? 0;
+          const z = data[i + 2] ?? 0;
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (z < minZ) minZ = z;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+          if (z > maxZ) maxZ = z;
+        }
+        if (minX <= maxX && minY <= maxY && minZ <= maxZ) {
+          box.min[0] = minX;
+          box.min[1] = minY;
+          box.min[2] = minZ;
+          box.max[0] = maxX;
+          box.max[1] = maxY;
+          box.max[2] = maxZ;
         }
       }
-      if (this._boundingBox.isEmpty()) {
-        this._boundingBox
+      if (box.isEmpty()) {
+        box
           .expandByPoint(-0.5, -0.5, -0.5)
           .expandByPoint(0.5, 0.5, 0.5);
       }
+      this._boundingBox = box;
     }
     return this._boundingBox;
   }

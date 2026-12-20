@@ -20,6 +20,13 @@ export class PerspectiveCamera extends Node3D {
   private readonly up: Vec3 = vec3.fromValues(0, 1, 0);
   private useLookAt = false;
 
+  // 复用的 eye 向量与 view/VP 缓存版本，避免稳态每帧 mat4.lookAt + 分配
+  private readonly eye: Vec3 = vec3.fromValues(0, 0, 0);
+  private projectionVersion = 0;
+  private lastViewWorldVersion = -1;
+  private lastViewUseLookAt = false;
+  private lastViewProjectionVersion = -1;
+
   /**
    * 透视投影相机的参数
    * @param fov - 相机垂直视角
@@ -48,6 +55,7 @@ export class PerspectiveCamera extends Node3D {
       this.far,
       this.projectionMatrix,
     );
+    this.projectionVersion++;
   }
 
   /**
@@ -72,19 +80,36 @@ export class PerspectiveCamera extends Node3D {
     return this;
   }
 
+  /** 当前是否处于 lookAt 跟踪模式 */
+  public get isLookAtActive(): boolean {
+    return this.useLookAt;
+  }
+
+  /** 把当前 lookAt 目标复制到 out（默认新建，避免暴露内部可变向量） */
+  public getLookAtTarget(out: Vec3 = vec3.create()): Vec3 {
+    return vec3.copy(this.target, out);
+  }
+
   /**
    * 更新相机的视图矩阵与最终的 View-Projection 组合矩阵
    */
   updateCameraMatrices(): void {
     this.updateWorldMatrix(true, false);
+    if (
+      this.lastViewWorldVersion === this.worldMatrixVersion &&
+      this.lastViewUseLookAt === this.useLookAt &&
+      this.lastViewProjectionVersion === this.projectionVersion
+    ) {
+      return;
+    }
 
     if (this.useLookAt) {
       // 从相机世界坐标提取当前位置
       const eyeX = this.worldMatrix.at(12) ?? 0;
       const eyeY = this.worldMatrix.at(13) ?? 0;
       const eyeZ = this.worldMatrix.at(14) ?? 0;
-      const eye = vec3.fromValues(eyeX, eyeY, eyeZ);
-      mat4.lookAt(eye, this.target, this.up, this.viewMatrix);
+      vec3.set(eyeX, eyeY, eyeZ, this.eye);
+      mat4.lookAt(this.eye, this.target, this.up, this.viewMatrix);
     } else {
       // 视图矩阵 = 相机世界矩阵的逆矩阵
       mat4.invert(this.worldMatrix, this.viewMatrix);
@@ -95,6 +120,9 @@ export class PerspectiveCamera extends Node3D {
       this.viewMatrix,
       this.viewProjectionMatrix,
     );
+    this.lastViewWorldVersion = this.worldMatrixVersion;
+    this.lastViewUseLookAt = this.useLookAt;
+    this.lastViewProjectionVersion = this.projectionVersion;
   }
 }
 
@@ -176,6 +204,7 @@ export class OrthographicCamera extends Node3D {
   public useLookAt = false;
   private readonly targetPoint: Vec3 = vec3.fromValues(0, 0, 0); // 观察的目标点
   private readonly upVector: Vec3 = vec3.fromValues(0, 1, 0); // 相机镜头方向的位置
+  private readonly eye: Vec3 = vec3.fromValues(0, 0, 0);
 
   /**
    * 设置正交投影相机拍摄的区域，阴影覆盖的区域是一个正方形
@@ -245,8 +274,9 @@ export class OrthographicCamera extends Node3D {
       const eyeX = this.worldMatrix.at(12) ?? 0;
       const eyeY = this.worldMatrix.at(13) ?? 0;
       const eyeZ = this.worldMatrix.at(14) ?? 0;
+      vec3.set(eyeX, eyeY, eyeZ, this.eye);
       mat4.lookAt(
-        vec3.fromValues(eyeX, eyeY, eyeZ),
+        this.eye,
         this.targetPoint,
         this.upVector,
         this.viewMatrix,

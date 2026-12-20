@@ -4,7 +4,7 @@ struct FrameUniforms {
     cameraPosAndLightCount: vec4<f32>,
     dirLightDirAndIntensity: vec4<f32>, //平行光强度
     dirLightColorAndAmbient: vec4<f32>, //环境光
-    spotLightCountAndFlags: vec4<f32>, // x = 聚光灯数量, y = 阴影开关 (1 开启 / 0 关闭), zw 保留
+    spotLightCountAndFlags: vec4<f32>, // x = 聚光灯数量, y = 阴影开关 (1 开启 / 0 关闭), z = 1 / mapSize, w = 阴影深度 bias
 }
 
 // 点光源
@@ -33,6 +33,7 @@ struct PBRUniforms {
         f32,
     >, // x = metallicFactor, y = roughnessFactor, z = normalScale, w = occlusionStrength
     emissiveFactor: vec4<f32>, // xyz = emissiveFactor
+    alphaParams: vec4<f32>, // x = alphaCutoff（>0 启用 alpha test）
 }
 
 @group(0) @binding(0)
@@ -65,6 +66,14 @@ var normalMap: texture_2d<f32>; // 法线贴图
 var emissiveMap: texture_2d<f32>;
 @group(1) @binding(6)
 var occlusionMap: texture_2d<f32>;
+@group(1) @binding(7)
+var metallicRoughnessSampler: sampler;
+@group(1) @binding(8)
+var normalSampler: sampler;
+@group(1) @binding(9)
+var emissiveSampler: sampler;
+@group(1) @binding(10)
+var occlusionSampler: sampler;
 
 @group(2) @binding(0)
 var<storage, read> objects: array<ObjectMatrices>;
@@ -108,7 +117,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
 // 免切线顶点属性的 Cotangent Frame TBN 法线扰动（支持所有模型）
 fn perturbNormal(N: vec3<f32>, worldPos: vec3<f32>, uv: vec2<f32>, normalScale: f32) -> vec3<f32> {
     // 从法线贴图中采样并解码得到法线向量
-    let mapN = textureSample(normalMap, baseSampler, uv).xyz * 2.0 - 1.0;
+    let mapN = textureSample(normalMap, normalSampler, uv).xyz * 2.0 - 1.0;
     let scaledN = normalize(vec3<f32>(mapN.xy * normalScale, mapN.z));
 
     let dp1 = dpdx(worldPos);
@@ -143,9 +152,11 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
     let ndc = lightClip.xyz / lightClip.w;
     let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 
-    let bias = max(0.004 * (1.0 - dot(N, L)), 0.0008);
+    // z = 1 / mapSize（随阴影贴图尺寸变化），w = 按光源深度范围归一化的 bias（随自动拟合 near/far 变化）
+    let texelSize = frame.spotLightCountAndFlags.z;
+    let biasScale = frame.spotLightCountAndFlags.w;
+    let bias = max(biasScale * (1.0 - dot(N, L)), biasScale * 0.2);
     let currentDepth = ndc.z - bias;
-    let texelSize = 1.0 / 2048.0;
 
     var visibility = 0.0;
     for(var y = -1; y <= 1; y = y + 1) {
@@ -161,7 +172,7 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
     }
     let shadow = visibility / 9.0;
     let outOfBounds = shadowUV.x < 0.0 || shadowUV.x > 1.0 || shadowUV.y < 0.0 || shadowUV.y > 1.0
-        || ndc.z > 1.0;
+        || ndc.z < 0.0 || ndc.z > 1.0;
     return select(shadow, 1.0, outOfBounds);
 }
 
@@ -222,13 +233,32 @@ fn evaluatePBR(
     return (kD * albedo / PI + specular) * radiance * NdotL;
 }
 
+// 本文件自包含的 ACES Filmic 色调映射
+fn wpAcesFilmic(color: vec3<f32>) -> vec3<f32> {
+    let x = max(color, vec3<f32>(0.0));
+    let mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    return clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// 本文件自包含的显示变换：线性 → sRGB OETF
+fn wpLinearToSrgb(color: vec3<f32>) -> vec3<f32> {
+    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let low = c * 12.92;
+    let high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    let useLow = c <= vec3<f32>(0.0031308);
+    return select(high, low, useLow);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let baseSample = textureSample(baseMap, baseSampler, in.uv) * mat.baseColor * in.instanceColor;
     let albedo = baseSample.rgb; //基础底色
+    if (mat.alphaParams.x > 0.0 && baseSample.a < mat.alphaParams.x) {
+        discard;
+    }
 
     // glTF 规范：G 通道为粗糙度，B 通道为金属度
-    let mrSample = textureSample(metallicRoughnessMap, baseSampler, in.uv);
+    let mrSample = textureSample(metallicRoughnessMap, metallicRoughnessSampler, in.uv);
     let roughness = clamp(mrSample.g * mat.pbrFactors.y, 0.04, 1.0);
     let metallic = clamp(mrSample.b * mat.pbrFactors.x, 0.0, 1.0);
 
@@ -250,7 +280,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // 环境遮蔽：R 通道为遮蔽值，1 表示无遮蔽；只作用于环境光 / IBL，不影响直接光
     let occlusion = mix(
         1.0,
-        textureSample(occlusionMap, baseSampler, in.uv).r,
+        textureSample(occlusionMap, occlusionSampler, in.uv).r,
         mat.pbrFactors.w,
     );
 
@@ -316,12 +346,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // 4. 自发光贴图累加
-    let emissive = textureSample(emissiveMap, baseSampler, in.uv).rgb * mat.emissiveFactor.xyz;
+    let emissive = textureSample(emissiveMap, emissiveSampler, in.uv).rgb * mat.emissiveFactor.xyz;
     var finalColor = Lo + emissive;
 
-    // ACES Filmic 色调映射（防止 PBR 高光过曝死白）
-    finalColor = (finalColor * (2.51 * finalColor + 0.03))
-        / (finalColor * (2.43 * finalColor + 0.59) + 0.14);
+    // 线性 HDR 光照 → ACES Filmic 色调映射 → sRGB OETF（共享 presentation chunk）
+    finalColor = wpLinearToSrgb(wpAcesFilmic(finalColor));
 
     return vec4<f32>(finalColor, baseSample.a);
 }

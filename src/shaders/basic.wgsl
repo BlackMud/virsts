@@ -4,6 +4,7 @@ struct FrameUniforms {
 
 struct MaterialUniforms {
     baseColor: vec4<f32>,
+    alphaParams: vec4<f32>, // x = alphaCutoff（>0 启用 alpha test）
 }
 
 struct ObjectMatrices {
@@ -48,8 +49,22 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
     return out;
 }
 
+// 本文件自包含的显示变换：线性 → sRGB OETF（不与其他 WGSL 文件共享）
+fn wpLinearToSrgb(color: vec3<f32>) -> vec3<f32> {
+    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let low = c * 12.92;
+    let high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    let useLow = c <= vec3<f32>(0.0031308);
+    return select(high, low, useLow);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let texColor = textureSample(baseMap, baseSampler, in.uv);
-    return texColor * mat.baseColor * in.instanceColor;
+    let albedo = texColor * mat.baseColor * in.instanceColor;
+    if (mat.alphaParams.x > 0.0 && albedo.a < mat.alphaParams.x) {
+        discard;
+    }
+    // baseColor 贴图以 sRGB 格式采样（已解码为线性）；unlit 只做输出 sRGB 编码
+    return vec4<f32>(wpLinearToSrgb(albedo.rgb), albedo.a);
 }

@@ -90,16 +90,21 @@ npm run dev
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ @group(1) ：【材质资源频段】— 仅在切换不同材质实例时重新绑定（支持状态去重）   │
 │  ▶ 标准材质布局 (Basic / Lambert / Phong):                                   │
-│    • @binding(0) UniformBuffer (16B 或 32B): baseColor + specularParams      │
+│    • @binding(0) UniformBuffer (32B 或 48B): baseColor + specularParams + alphaParams│
 │    • @binding(1) GPUSampler: 双线性/Mipmap 纹理采样器 (全局缓存池复用)        │
 │    • @binding(2) GPUTextureView: baseMap 基础色贴图 (无贴图时用 1×1 纯白兜底) │
 │  ▶ 物理渲染材质布局 (PBRMaterial):                                           │
-│    • @binding(0) UniformBuffer (48B): baseColor + pbrFactors + emissiveFactor│
-│    • @binding(1) GPUSampler: 纹理采样器                                      │
+│    • @binding(0) UniformBuffer (64B): baseColor + pbrFactors + emissiveFactor + alphaParams│
+│    • @binding(1) GPUSampler: baseMap 自身采样器                              │
 │    • @binding(2) GPUTextureView: baseMap (基础反照率贴图)                     │
 │    • @binding(3) GPUTextureView: metallicRoughnessMap (G:粗糙度, B:金属度)    │
 │    • @binding(4) GPUTextureView: normalMap (默认 1×1 平坦法线 128,128,255)    │
 │    • @binding(5) GPUTextureView: emissiveMap (自发光贴图)                     │
+│    • @binding(6) GPUTextureView: occlusionMap (R: 环境遮蔽, 默认 1×1 白)      │
+│    • @binding(7) GPUSampler: metallicRoughnessMap 自身采样器                 │
+│    • @binding(8) GPUSampler: normalMap 自身采样器                             │
+│    • @binding(9) GPUSampler: emissiveMap 自身采样器                           │
+│    • @binding(10) GPUSampler: occlusionMap 自身采样器                         │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ @group(2) ：【物体实例变换频段】— 每帧合批上传 1 次，按 instanceIdx 索引读取   │
 │  • @binding(0) DynamicStorageBuffer (128 Bytes / 物体):                      │
@@ -119,9 +124,9 @@ npm run dev
 | **`VertexBuffer`** | `VERTEX \| COPY_DST` | 静态固定大小 | 4 字节对齐 | SoA 独立存储顶点位置、法线、UV |
 | **`IndexBuffer`** | `INDEX \| COPY_DST` | 静态固定大小 | 4 字节对齐 | 存储 `uint16` / `uint32` 三角形索引 |
 | **`UniformBuffer`** | `UNIFORM \| COPY_DST` | 静态固定大小 | 16 字节对齐 | 相机/全局光照 UBO、单个材质参数 UBO |
-| **`DynamicStorageBuffer`** | `STORAGE \| COPY_DST` | **2 倍自动扩容** + 脏切片局部上传 | 紧致 4 字节 | 物体矩阵数组、动态点光源数组、动态聚光灯数组 |
+| **`DynamicStorageBuffer`** | `STORAGE \| COPY_DST` | **2 倍自动扩容** + 差异比较的脏区间局部上传 | 紧致 4 字节 | 物体矩阵数组、动态点光源数组、动态聚光灯数组 |
 | **`DynamicUniformBuffer`** | `UNIFORM \| COPY_DST` | **2 倍自动扩容** + 动态偏移 | 256 字节对齐 | 预留用于动态独立 UBO 块切片 |
-| **`DynamicVertexBuffer`** | `VERTEX \| COPY_DST` | **2 倍自动扩容** + 脏切片上传 | 4 字节对齐 | 预留用于动态粒子或实时变形网格 |
+| **`DynamicVertexBuffer`** | `VERTEX \| COPY_DST` | **2 倍自动扩容** + 差异比较的脏区间局部上传 | 4 字节对齐 | 预留用于动态粒子或实时变形网格 |
 
 ---
 
@@ -133,7 +138,7 @@ npm run dev
 | **主屏幕深度缓冲** | `depth24plus` | `RENDER_ATTACHMENT` | 与 Canvas 等大 | 主渲染通道的前后遮挡测试（Early-Z） |
 | **阴影深度贴图** | `depth32float` | `RENDER_ATTACHMENT \| TEXTURE_BINDING` | `2048 × 2048` | Pass 1 写入太阳视角深度，Pass 2 采样对比阴影 |
 | **模型与程序化贴图** | `rgba8unorm` | `TEXTURE_BINDING \| COPY_DST \| RENDER_ATTACHMENT` | 视资产而定 | 表面颜色、金属粗糙度、法线、自发光贴图（支持 GPU 全屏 Mipmap 生成） |
-| **1×1 兜底纯色纹理** | `rgba8unorm` | `TEXTURE_BINDING \| COPY_DST` | `1 × 1` | 无贴图时的纯白 `(255,255,255,255)` 或平坦法线 `(128,128,255,255)` 占位 |
+| **1×1 兜底纯色纹理** | `rgba8unorm` | `TEXTURE_BINDING \| COPY_DST` | `1 × 1` | 无贴图时的纯白 `(255,255,255,255)` 或平坦法线 `(128,128,255,255)` 占位；按 `GPUDevice` 共享（WeakMap + 引用计数），最后一个材质释放引用时才销毁 |
 
 ---
 
@@ -153,9 +158,9 @@ npm run dev
 为避免 WebGPU 底层显存泄漏或 GPU 指令队列读写竞态冲突，引擎建立了严格的生命周期规则：
 
 1. **动态缓冲扩容的队列围栏安全回收 (`DynamicBufferBase`)**：
-   * 当 `DynamicStorageBuffer` 容量不足触发 2 倍扩容（`allocateStorage`）时，新缓冲立即替换并重建 `BindGroup`；旧缓冲不会立刻同步销毁，而是挂载到 `device.queue.onSubmittedWorkDone()` 回调中，**等待上一帧已提交的 GPU 指令全部执行完毕后再安全调用 `.destroy()`**。
+   * 当 `DynamicStorageBuffer` 容量不足触发 2 倍扩容（`allocateStorage`）时，新缓冲立即替换并重建 `BindGroup`；旧缓冲不会立刻同步销毁，而是挂载到 `device.queue.onSubmittedWorkDone()` 回调中，**等待上一帧已提交的 GPU 指令全部执行完毕后再安全调用 `.destroy()`**。`DynamicStorageBuffer.push` / `DynamicUniformBuffer.allocateAndWrite` 在推进游标前拒绝超过 `elementFloatCount` 的 values（短于对齐槽位仍允许）；`DynamicVertexBuffer.pushVertices` 要求长度为 `elementFloatCount` 的整数倍。
 2. **场景树多态去重清理 (`Node3D.dispose()`)**：
-   * 切换或销毁场景时，通过 `Node3D.dispose()` 深度遍历整棵子树，利用 `Set` 登记表对跨模型共享的 `Geometry`（顶点与索引缓冲）和 `Material`（材质 UBO 与兜底纹理）进行**引用去重**，确保每个显存对象仅被销毁一次。
+    * 切换或销毁场景时，通过 `Node3D.dispose()` 深度遍历整棵子树，利用 `Set` 登记表对跨模型共享的 `Geometry`（顶点与索引缓冲）和 `Material`（材质 UBO）进行**引用去重**；材质兜底纹理按 `GPUDevice` 共享并带引用计数，材质 `destroy()` 只减引用，最后一个引用释放时销毁一次。`ForwardRenderer.destroy()` 也会释放 1×1×6 fallback 环境纹理与天空盒/阴影/缓冲等自有资源。
 3. **全局只读资源池跨场景常驻复用**：
    * 编译后的 `GPUShaderModule`、`GPURenderPipeline`（保存在 `PipelineCache` 中）、`GPUBindGroupLayout`（保存在 `WeakMap` 中）以及 `GPUSampler`（保存在 `Texture2D` 采样器缓存池中）在引擎生命周期内常驻复用，消除运行时重复编译与创建开销。
 
@@ -165,47 +170,51 @@ npm run dev
 ## ✅ 已完成的核心功能与进展
 
 ### 1. 第一层：底层硬件抽象层 (`src/core/`)
-- **上下文与画布管理 (`GPUContext.ts`)**：封装 `navigator.gpu` 适配器与设备获取、`OffscreenCanvas` 上下文配置，以及随窗口尺寸自动重建的 `depth24plus` 深度缓冲视图。
+- **上下文与画布管理 (`GPUContext.ts`)**：封装 `navigator.gpu` 适配器与设备获取、`OffscreenCanvas` 上下文配置，以及随窗口尺寸自动重建的 `depth24plus` 深度缓冲视图。监听 `uncapturederror`（日志带 `[WebGPU uncaptured error] <label>: <message>`）与 `device.lost`；`create(canvas, label?)` 可传上下文标签，提供 `onError`、`isDeviceLost`、`lastError`、`lostInfo`、`deviceLost`。Worker 中设备丢失会自动 `postMessage({type:"gpu-error", kind:"device-lost", ...})`，`main.ts` 显示设备丢失错误浮层（不自动重建设备，提示刷新）。主动 `destroy()` 的 `destroyed` 不当作错误。
 - **统一缓冲架构 (`src/core/buffer/`)**：
   - 定义 `IGPUBuffer`、`IVertexBuffer`、`IIndexBuffer` 统一接口契约。
   - **静态缓冲**：实现 `GPUBufferWrapper`、`VertexBuffer`、`IndexBuffer`（自动识别 `uint16`/`uint32`）和 `UniformBuffer`。
-  - **动态自动扩容缓冲**：抽取抽象基类 `DynamicBufferBase`，统一实现 **2 倍自动扩容**、旧数据无缝迁移与**脏切片局部上传**，并结合 `device.queue.onSubmittedWorkDone()` 实现**异步队列围栏延迟销毁旧显存**；派生出 `DynamicUniformBuffer`、`DynamicStorageBuffer` 和 `DynamicVertexBuffer`。
+  - **动态自动扩容缓冲**：抽取抽象基类 `DynamicBufferBase`，统一实现 **2 倍自动扩容**、旧数据无缝迁移与**基于差异比较的脏区间局部上传**（每帧 push 相同数据不产生 GPU 写入；只写变化元素覆盖的 `[dirtyStart, dirtyEnd)` 连续区间；扩容后新缓冲强制重传全部已用元素；`values` 只比较实际写入的 float 数，兼容 256B 对齐的 uniform 槽位），并结合 `device.queue.onSubmittedWorkDone()` 实现**异步队列围栏延迟销毁旧显存**；派生出 `DynamicUniformBuffer`、`DynamicStorageBuffer` 和 `DynamicVertexBuffer`。
 - **纹理与硬件加速 Mipmap (`Texture.ts`)**：
   - 封装 `Texture2D`，内置 `GPUSampler` 全局缓存池避免重复创建。
   - 实现基于全屏大三角形降采样的 `MipmapGenerator`，支持在 Web Worker 中自动生成多级渐远纹理金字塔，并提供 1×1 兜底纯色纹理生成。
-- **渲染管线缓存池 (`PipelineCache.ts`)**：按着色器源码与管线状态哈希复用 `GPUShaderModule` 与 `GPURenderPipeline`，同时支持标准颜色管线与纯深度渲染管线（Depth-Only Pipeline）。
+- **渲染管线缓存池 (`PipelineCache.ts`)**：按 shader module / pipeline layout 的数值 ID 与管线状态生成轻量 key，复用 `GPUShaderModule` 与 `GPURenderPipeline`（key 不含整段 WGSL，layout 也纳入 key）；同时支持标准颜色管线与纯深度渲染管线（Depth-Only Pipeline）。渲染侧 `ForwardRenderer` 按材质 × 几何体缓存管线变体（着色器、cullMode、depth 状态、transparent、绑组布局或顶点布局变化才失效），`ShadowMapManager` 按 Geometry 缓存阴影管线，`Skybox` 缓存自身管线，未变化帧不再逐 batch 查缓存。
 
 ### 2. 第二层：场景图、PBR+IBL 材质、天空盒与空间裁剪 (`src/scene/`, `src/shaders/` & `src/loader/`)
 - **3D 空间节点与双层脏矩阵缓存 (`Node3D.ts`)**：
   - 支持位移、旋转（`Y -> X -> Z` 欧拉角）、缩放及多层级父子嵌套。
   - 引入 **`localDirty` 与 `worldDirty` 双层脏标记及剪枝传播**，静止物体每帧零矩阵乘法；内置 `worldMatrixVersion` 版本递增器供下游缓存识别变换状态。
-  - 内置多态虚方法钩子 `dispose()`，支持跨层级共享几何体与材质的去重显存清理（零循环引用）。
+  - 维护层级图不变量：`add()` 沿当前节点祖先链检查，`child` 为自身或祖先（会成环）时直接忽略且不修改现有关系；`updateWorldMatrix()` 即使 `updateParents=false`，只要直接父节点为脏就先向上结算整条脏父链，避免用过期父世界矩阵计算子节点后错误清除脏标记；`updateChildren=false` 留下的脏子树之后从根更新仍会正确修正。
+  - 内置多态虚方法钩子 `dispose()`，支持跨层级共享几何体与材质的去重显存清理（零循环引用）；销毁前会先把自己从父节点摘除，并用子节点快照递归销毁，逐个清空 `child.parent`，不会因边遍历边 splice 跳过兄弟节点。
   - `visible` 支持层级继承：`traverseVisible()` 遇到 `visible=false` 的节点即剪掉整棵子树，隐藏父节点后其所有后代不参与主通道合批与阴影；普通 `traverse()` 仍遍历全部节点供包围盒 / clone / dispose 使用。
 - **双模式投影相机与视锥体 (`Camera.ts` & `Frustum.ts`)**：
-  - **`PerspectiveCamera` & `OrthographicCamera`**：支持 `lookAt` 目标追踪与纯逆矩阵自由漫游，适配 WebGPU `[0, 1]` 深度范围。
+  - **`PerspectiveCamera` & `OrthographicCamera`**：支持 `lookAt` 目标追踪与纯逆矩阵自由漫游，适配 WebGPU `[0, 1]` 深度范围；复用缓存 `eye: Vec3` 不再每帧新建。`PerspectiveCamera.updateCameraMatrices()` 以 `worldMatrixVersion + lookAt 模式 + projectionVersion` 缓存 view/VP，稳态直接跳过重算；`getLookAtTarget(out?)` / `isLookAtActive` 供控制器读取初始 lookAt 目标。
   - **`Frustum`**：实现 Gribb-Hartmann 六平面提取算法（精准适配 WebGPU 近平面 `Z >= 0`），提供基于 AABB 投影半径的 zero-GC 视锥体相交检测 (`intersectsBox`)。
 - **多槽位几何体与包围盒 (`Geometry.ts` & `BoundingBox.ts`)**：
-  - 采用 SoA（分缓冲存储）模式，自动映射标准着色器端口（`position`、`normal`、`uv`），惰性计算并缓存局部空间 AABB 包围盒 (`boundingBox`)。
-  - 动态形变可调用 `updateAttribute(name, data)` 原地写入 GPU 缓冲：数据字节数必须与现有缓冲一致；仅更新 `position` 会同步 CPU 侧位置数据并失效 AABB 缓存，其它属性更新不再误清包围盒。
-  - 实现轴对齐包围盒 `Box3`，支持计算多层级模型的精确几何中心与三轴跨度，并提供 `fitModelToSize` 一键居中并归一化缩放外部模型。
+  - 采用 SoA（分缓冲存储）模式，自动映射标准着色器端口（`position`、`normal`、`uv`），惰性计算并缓存局部空间 AABB 包围盒 (`boundingBox`)；内部用一次标量 min/max 扫描 `positionData`，不再逐顶点 `.at()` / `expandByPoint`。
+  - 动态形变可调用 `updateAttribute(name, data)` 原地写入 GPU 缓冲：数据字节数必须与现有缓冲一致；仅更新 `position` 会同步 CPU 侧位置数据并失效 AABB 缓存，其它属性更新不再误清包围盒。`setAttribute` 在修改任何状态前校验 `itemSize` 为 1–4 整数、`data.length` 可整除、且与已有属性顶点数一致；`setIndex` 校验最大索引 < 顶点数；`VertexBuffer` 校验 stride 为正的 4 的倍数且数据字节数可整除，保证 `vertexCount` 为整数。
+  - 实现轴对齐包围盒 `Box3`，支持计算多层级模型的几何中心与三轴跨度，并提供 `fitModelToSize` 一键居中并归一化缩放外部模型。`Box3.setFromObject(root, precise=false)` 默认对每个 Mesh 的缓存局部 AABB 做 8 角点相对变换（快速、保守），只有传 `precise=true` 才回退逐顶点紧致 AABB；`fitModelToSize(model, targetSize, precise=false)` 透传该选项。注意 `fitModelToSize` 会覆盖 model 根节点原有 position / scale（子节点变换保留）。
 - **面向对象材质体系与独立 WGSL 着色器 (`Material.ts` & `src/shaders/*.wgsl`)**：
   - 采用模板方法模式抽象出 `Material` 基类，统一封装颜色、贴图、UBO/BindGroup 缓存与资源销毁；采用 `uniformDirty` / `bindGroupDirty` 分级脏标记（改颜色 / 标量只重传 UBO，换贴图才重建绑定组）；着色器全部抽离为独立原生 `.wgsl` 文件并通过 Vite `?raw` 静态导入（零 `#include` 预处理，VS Code 原生零红线提示）。
-  - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（Cook-Torrance 微表面物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、遮蔽贴图 `occlusionMap`、**基于天空盒 Mipmap 的 IBL 真实环境漫反射与镜面反射**以及 ACES Filmic 色调映射）。
+  - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（Cook-Torrance 微表面物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、遮蔽贴图 `occlusionMap`、**基于天空盒 Mipmap 的 IBL 真实环境漫反射与镜面反射**以及 ACES Filmic 色调映射 + sRGB 编码）。
   - `PBRMaterial` 的 `metallic` / `roughness` / `normalScale` / `occlusionStrength` / `emissiveColor` 支持运行期直接赋值（自动标记 UBO 脏），并提供 `setMetallic` / `setRoughness` / `setNormalScale` / `setOcclusionStrength` / `setEmissiveColor` 链式 setter；`normalMap` / `metallicRoughnessMap` / `emissiveMap` / `occlusionMap` 可读写，变更后自动重建绑定组。
-  - 全面接入**法线逆转置矩阵 (`NormalMatrix`)** 与统一控制流 **3×3 PCF 软阴影采样 (`calcShadow`)**。
+  - PBR 每张贴图绑定**自己的 sampler 与 view**（base 1/2、MR 7/3、normal 8/4、emissive 9/5、occlusion 10/6）。无 baseMap 时 1×1 纯白兜底纹理的 nearest sampler 只用于 baseMap（binding 1），不会污染其它真实贴图的采样；`Texture2D` 的各自 sampler 设置均生效。
+  - 统一线性颜色工作流：GLTF 的 `baseColor` / `emissive` 贴图用 `rgba8unorm-srgb` 创建（GPU 采样自动 sRGB→线性解码），`normal` / `metallicRoughness` / `occlusion` 保持线性 `rgba8unorm`；贴图缓存 key 包含 image 索引 + 目标格式 + glTF sampler 配置。Lambert / Phong / PBR 在线性空间完成光照累加后统一 `ACES Filmic → sRGB OETF`；Basic（unlit）与 Skybox 只做 sRGB OETF。按用户约束，每个材质的 WGSL 文件保持完全独立：`wpAcesFilmic()` / `wpLinearToSrgb()` 等显示变换函数直接重复内联在各自文件中（Basic / Skybox 只含 OETF，Lambert / Phong / PBR 同时含 ACES 与 OETF），不抽取公共 WGSL chunk，也不做 TS 字符串拼接。Skybox 立方体纹理改为 `rgba8unorm-srgb`，PBR IBL 采样自动线性化。
+  - Alpha 测试：Basic / Lambert / Phong / PBR 的材质 UBO 末尾都有 `alphaParams`（`x = alphaCutoff`），每份独立 WGSL 各自在 `alphaCutoff > 0 && alpha < alphaCutoff` 时 `discard`；GLTF `alphaMode=MASK` 默认 cutoff 0.5，`BLEND` 仍设 `transparent=true` 并关闭 depthWrite。
+  - 全面接入**法线逆转置矩阵 (`NormalMatrix`)** 与统一控制流 **3×3 PCF 软阴影采样 (`calcShadow`)**；PCF 的 `texelSize` 与按光源深度范围归一化的 `bias` 由 Frame UBO（`spotLightCountAndFlags.z/.w`）传入，三份材质 shader 各自独立读取并同步维护（不抽公共 WGSL chunk）。
 - **360° 立方体天空盒 (`Skybox.ts` & `src/shaders/skybox.wgsl`)**：
   - 采用零 `VertexBuffer` 全屏大三角形 + 剥离平移的逆视图投影矩阵，输出深度 `1.0` 配合 `less-equal` 深度测试实现 Early-Z 零算力浪费渲染；支持 6 图加载与带多级模糊 Mipmap 的程序化大气生成。
 - **多类型光源与模型加载 (`Light.ts` & `GLTFLoader.ts`)**：
   - 支持 `DirectionalLight`（平行光）、`PointLight`（点光源）与 `SpotLight`（内外张角聚光灯）。
-  - 零依赖解析 `.glb` 二进制文件，还原节点树、几何体及完整 PBR 贴图集（`baseColor` / `metallicRoughness` / `normal` / `emissive` / `occlusion` 五类贴图与 `metallic` / `roughness` / `normalScale` / `emissiveFactor` / `occlusionStrength` 因子）；非 Unlit 材质默认由 `PBRMaterial` 渲染，贴图仅在被材质引用时按需解码上传。节点同时支持 `translation/rotation/scale` 与 `node.matrix`：matrix 会分解为 TRS（含负行列式镜像符号处理与零缩放退化保护），旋转经四元数转换为 YXZ 欧拉角写回 `Node3D`。Accessor 按 `componentType`（BYTE / UNSIGNED_BYTE / SHORT / UNSIGNED_SHORT / UNSIGNED_INT / FLOAT）读取，支持 `normalized` 归一化、interleaved `byteStride` 与 `sparse` 覆盖。
+  - 零依赖解析 `.glb` 二进制文件，还原节点树、几何体及完整 PBR 贴图集（`baseColor` / `metallicRoughness` / `normal` / `emissive` / `occlusion` 五类贴图与 `metallic` / `roughness` / `normalScale` / `emissiveFactor` / `occlusionStrength` 因子）；非 Unlit 材质默认由 `PBRMaterial` 渲染。加载前先遍历当前 `scene` 的可达节点，只构建可达 mesh、只为可达 material 解码上传贴图，不可达资源不会创建 GPU 对象。贴图支持 `image.bufferView` 与 `image.uri`（data URI / 相对或绝对外部 URL，`load(url)` 以 GLB URL 解析相对路径）；每个唯一 source 并发解码一次，`textures[i].sampler` 的 mag/min/mipmap/wrap 映射为 `GPUSamplerDescriptor`（无 Mipmap 的 minFilter 不生成 mip），同图不同 sampler 分别缓存 Texture2D。支持 `alphaMode=MASK` + `alphaCutoff`、`BLEND`、`KHR_materials_emissive_strength`。加载失败会释放已创建纹理/几何体/内置材质并关闭 bitmap；`parseGLB` 长度、chunk header、chunkLength 越界均抛可读错误。尚未支持 `KHR_texture_transform`、Draco / Meshopt / KTX2 压缩。节点同时支持 `translation/rotation/scale` 与 `node.matrix`：matrix 会分解为 TRS（含负行列式镜像符号处理与零缩放退化保护），旋转经四元数转换为 YXZ 欧拉角写回 `Node3D`。Accessor 按 `componentType`（BYTE / UNSIGNED_BYTE / SHORT / UNSIGNED_SHORT / UNSIGNED_INT / FLOAT）读取，支持 `normalized` 归一化、interleaved `byteStride` 与 `sparse` 覆盖。
 
 ### 3. 第三层：模块化前向渲染调度与交互 (`src/renderer/`, `src/controls/`)
 - **三模块解耦渲染管线 (`src/renderer/`)**：
-  - **`SceneBatcher.ts`**：集成 **Arvo 18 次乘法快速世界包围盒变换**与主相机 **视锥体剔除（自动统计 `culledCount`）**；按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing）；基于 `worldMatrixVersion` 缓存逆转置法线矩阵，静止物体彻底跳过 `mat4.invert` 求逆运算。
-  - **`ShadowMapManager.ts`**：独立管理平行光阴影正交相机追踪（`target`）、`2048×2048` `depth32float` 深度纹理、硬件比较采样器与正面剔除（`cullMode: "front"`）`ShadowPass` 录制。
-  - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass -> 不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批`。
+  - **`SceneBatcher.ts`**：集成 **Arvo 18 次乘法快速世界包围盒变换**与主相机 **视锥体剔除（自动统计 `culledCount`）**；按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing）；基于 `worldMatrixVersion` 缓存逆转置法线矩阵，静止物体彻底跳过 `mat4.invert` 求逆运算。透明实例单独收集：按相机视空间深度（局部 AABB 中心经世界矩阵 + viewMatrix 计算）从远到近排序后写入 `modelStorage`，只合并排序后相邻且同 `(Material, Geometry)` 的实例为一批，保证全局混合顺序又不牺牲相邻实例化机会。
+  - **`ShadowMapManager.ts`**：独立管理平行光阴影正交相机追踪、`2048×2048` `depth32float` 深度纹理、硬件比较采样器与正面剔除（`cullMode: "front"`）`ShadowPass` 录制。支持**自动拟合**（默认 `autoFit=true`，按所有不透明 caster 的世界 AABB 包围球 + `fitPadding` 计算 `near/far/lightDistance`，并做 texel snapping 防抖）和手动 `setShadowBounds()`；`fitPadding` / `shadowBias` 可配置。`SceneBatcher` 输出 caster 签名（Mesh / `worldMatrixVersion` / Geometry / `Geometry.version`），`ForwardRenderer` 据此做**静态阴影缓存**：仅光源方向、target、配置、caster 集合/变换/几何数据变化时重绘 Shadow Pass，主相机移动、材质颜色、instanceColor、透明物体移动等不触发阴影重算。
+  - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass -> 不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批`；`destroy()` 释放 Frame/灯光缓冲、阴影资源、天空盒以及 fallback 环境纹理。
 - **轨道相机控制器与浏览器文件接入 (`OrbitControls.ts`, `src/main.ts`)**：
-  - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；浏览器端支持文件选择与全窗口拖拽 `.glb`，通过 `Transferable` 零拷贝移交 Worker 热替换并安全回收旧显存。
+  - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；`update(dt = 1/60)` 用 `alpha = 1 - exp(-lambda * dt)` 做帧率无关阻尼（`dampingFactor` 是 60Hz 参考比例，`dt` 内部 clamp 到 0.1s），旋转/缩放/平移收敛后不再每帧 `setPosition + lookAt` 标脏相机；构造时若相机已 lookAt 会采用其当前目标，`syncFromCamera()` 仍支持手动 target 反推。四个 demo 的 rAF 循环都传入实际 dt。浏览器端支持文件选择与全窗口拖拽 `.glb`，通过 `Transferable` 零拷贝移交 Worker 热替换并安全回收旧显存。
 - **PBR 贴图接入验证 Demo (`src/demo/pbrTest/pbrTest.worker.ts`)**：
   - 默认 PBR 工厂加载 `DamagedHelmet.glb`（五类贴图全部生效），并展示一排不同金属度 / 粗糙度的 PBR 对照球；`src/main.ts` 当前入口指向该 Demo。
 

@@ -19,6 +19,42 @@ const worker = new Worker(
   },
 );
 
+function showGPUDeviceLostOverlay(data: {
+  label?: string;
+  reason?: string;
+  message?: string;
+}): void {
+  let overlay = document.getElementById("gpu-device-lost-overlay");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "gpu-device-lost-overlay";
+    Object.assign(overlay.style, {
+      position: "fixed",
+      inset: "0",
+      zIndex: "1000",
+      display: "grid",
+      placeItems: "center",
+      padding: "24px",
+      background: "rgba(10, 14, 20, 0.88)",
+      color: "#fff",
+      font: "16px/1.6 system-ui, sans-serif",
+      textAlign: "center",
+      whiteSpace: "pre-wrap",
+    });
+    document.body.appendChild(overlay);
+  }
+  const where = data.label ? `[${data.label}] ` : "";
+  overlay.textContent =
+    `⚠ WebGPU 设备丢失\n${where}${data.reason ?? "unknown"}: ${data.message ?? "未知错误"}\n\n请刷新页面重试。`;
+}
+
+worker.addEventListener("message", (event: MessageEvent) => {
+  const data = event.data;
+  if (data?.type === "gpu-error" && data.kind === "device-lost") {
+    showGPUDeviceLostOverlay(data);
+  }
+});
+
 const dpr = window.devicePixelRatio || 1;
 
 //初始化一个worker，并通过postmessage传递信息

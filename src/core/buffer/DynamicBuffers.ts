@@ -16,6 +16,11 @@ export abstract class DynamicBufferBase implements IGPUBuffer {
   protected currentCursor = 0; // 当前帧已使用的元素数量
   protected bufferWrapper!: GPUBufferWrapper; // GPUBufferWrapper 实例，用于管理 GPUBuffer
   protected data!: Float32Array; // 用于 CPU 端写入数据的临时数组
+  /** GPU 缓冲中已与 CPU 侧 data 一致的前缀元素数量（上传状态，不随 resetFrame 清零） */
+  protected uploadedCount = 0;
+  /** 待上传的元素区间 [dirtyStart, dirtyEnd)，左闭右开；仅 upload 后清空 */
+  private dirtyStart = 0;
+  private dirtyEnd = 0;
 
   /** 每个元素的字节数（如 vec3 为 12，vec4 为 16）*/
   public readonly elementByteSize: number;
@@ -82,6 +87,12 @@ export abstract class DynamicBufferBase implements IGPUBuffer {
     }
     this.onBufferReallocated();
 
+    // 新的 GPUBuffer 没有旧缓冲的数据：已上传前缀失效，当前已用元素全部标记为待上传。
+    // 注意必须在拷贝完 oldData 之后；后续 push 新槽位时仍会因 index >= uploadedCount 被标脏。
+    this.uploadedCount = 0;
+    this.dirtyStart = 0;
+    this.dirtyEnd = this.currentCursor;
+
     // 延迟释放显存，等上一帧渲染完成后
     if (oldWrapper) {
       this.device.queue.onSubmittedWorkDone().then(() => {
@@ -118,13 +129,99 @@ export abstract class DynamicBufferBase implements IGPUBuffer {
   }
 
   /**
-   * 将数据推入动态缓冲区
+   * 标记元素区间 [start, end) 为待上传，并合并到已有的脏区间。
+   */
+  protected markDirty(start: number, end: number): void {
+    if (end <= start) return;
+    if (this.dirtyEnd <= this.dirtyStart) {
+      this.dirtyStart = start;
+      this.dirtyEnd = end;
+    } else {
+      this.dirtyStart = Math.min(this.dirtyStart, start);
+      this.dirtyEnd = Math.max(this.dirtyEnd, end);
+    }
+  }
+
+  /**
+   * 写入一个元素的数据；只有内容变化或该槽位尚未上传过时才标记为脏。
+   */
+  protected writeElement(index: number, values: ArrayLike<number>): void {
+    const offset = index * this.elementFloatCount;
+    let changed = index + 1 > this.uploadedCount;
+    if (!changed) {
+      // 只比较 values 实际覆盖的 float；DynamicUniformBuffer 的槽位有 256B 对齐填充，
+      // 调用方通常只写入前几个 float（如 mat4 = 16 floats），不能把填充区当作数据比较。
+      for (let i = 0; i < values.length; i++) {
+        if (this.data[offset + i] !== values[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    this.data.set(values, offset);
+    if (changed) this.markDirty(index, index + 1);
+  }
+
+  /**
+   * 单次写入的 float 数量不能超过一个元素的对齐容量；
+   * 短于容量仍允许（例如 DynamicUniformBuffer 只写 mat4 的 16 floats，槽位按 256B 对齐）。
+   */
+  protected assertElementValues(values: ArrayLike<number>): void {
+    if (values.length > this.elementFloatCount) {
+      throw new RangeError(
+        `${this.label}: 写入数据长度 ${values.length} floats 超过每元素容量 ${this.elementFloatCount} floats`,
+      );
+    }
+  }
+
+  /**
+   * 写入从 startIndex 开始的一段连续元素（用于顶点批量 push），同样与旧数据比较后只标脏变化区间。
+   */
+  protected writeElementRange(
+    startIndex: number,
+    values: ArrayLike<number>,
+  ): void {
+    const addedCount = values.length / this.elementFloatCount;
+    let firstChanged = -1;
+    let lastChangedEnd = -1;
+    for (let e = 0; e < addedCount; e++) {
+      const index = startIndex + e;
+      let changed = index >= this.uploadedCount;
+      if (!changed) {
+        const offset = index * this.elementFloatCount;
+        const valueOffset = e * this.elementFloatCount;
+        for (let c = 0; c < this.elementFloatCount; c++) {
+          if (this.data[offset + c] !== values[valueOffset + c]) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (changed) {
+        if (firstChanged === -1) firstChanged = index;
+        lastChangedEnd = index + 1;
+      }
+    }
+    this.data.set(values, startIndex * this.elementFloatCount);
+    if (firstChanged !== -1) this.markDirty(firstChanged, lastChangedEnd);
+  }
+
+  /**
+   * 将本帧脏区间上传到 GPU
+   * 只有 push / allocate 写入的新值或变化元素对应的区间才会调用 writeBuffer；
+   * 内容未变化的帧（例如静态场景）不会产生 GPU 上传。
    */
   upload(): void {
-    if (this.currentCursor === 0) return;
-    const usedFloatCount = this.currentCursor * this.elementFloatCount;
-    const usedSlice = this.data.subarray(0, usedFloatCount);
-    this.bufferWrapper.write(usedSlice, 0);
+    if (this.dirtyEnd <= this.dirtyStart) return;
+    const start = this.dirtyStart;
+    const end = this.dirtyEnd;
+    const startFloat = start * this.elementFloatCount;
+    const endFloat = end * this.elementFloatCount;
+    const slice = this.data.subarray(startFloat, endFloat);
+    this.bufferWrapper.write(slice, start * this.elementByteSize);
+    this.uploadedCount = Math.max(this.uploadedCount, end);
+    this.dirtyStart = 0;
+    this.dirtyEnd = 0;
   }
 
   /**获取缓冲buffer */
@@ -213,9 +310,10 @@ export class DynamicUniformBuffer extends DynamicBufferBase {
    * @returns
    */
   allocateAndWrite(values: ArrayLike<number>): number {
+    this.assertElementValues(values);
     this.ensureCapacity(this.currentCursor + 1);
     const slotIndex = this.currentCursor++;
-    this.data.set(values, slotIndex * this.elementFloatCount);
+    this.writeElement(slotIndex, values);
     return slotIndex * this.elementByteSize;
   }
 
@@ -318,9 +416,10 @@ export class DynamicStorageBuffer extends DynamicBufferBase {
    * 在渲染或计算时使用 offset 作为动态偏移量
    */
   push(values: ArrayLike<number>): number {
+    this.assertElementValues(values);
     this.ensureCapacity(this.currentCursor + 1);
     const index = this.currentCursor++;
-    this.data.set(values, index * this.elementFloatCount);
+    this.writeElement(index, values);
     return index;
   }
 
@@ -368,10 +467,15 @@ export class DynamicVertexBuffer
 
   pushVertices(vertices: ArrayLike<number>): number {
     const addedCount = vertices.length / this.elementFloatCount;
+    if (!Number.isInteger(addedCount)) {
+      throw new RangeError(
+        `pushVertices 的数据长度必须是 ${this.elementFloatCount} 的整数倍，当前为 ${vertices.length}`,
+      );
+    }
     this.ensureCapacity(this.currentCursor + addedCount);
 
     const startVertex = this.currentCursor;
-    this.data.set(vertices, startVertex * this.elementFloatCount);
+    this.writeElementRange(startVertex, vertices);
     this.currentCursor += addedCount;
 
     return startVertex;

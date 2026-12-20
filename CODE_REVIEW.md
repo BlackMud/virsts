@@ -7,7 +7,7 @@
 > **验证方式**：逐文件静态审查 + `tsc --noEmit` 通过（exit 0）+ Python 解析 GLB 的 JSON 块  
 > **局限**：没有在真实浏览器 / GPU 上运行复现。文中「运行时失败」类结论是按 WebGPU 规范与代码路径推导的，全部需要在真机上按文末清单复测。
 >
-> **修复进度**：H1（阴影开关）、H2（主相机外投影者）、H3（GLTF PBR 贴图接入）、H4（索引写入 4 字节对齐）、H5（PBR 参数运行期修改）、H6（updateAttribute 同步 positionData / AABB）、H7（visible 可见性继承）已修复 — 全部高优先级项完成；中优先级 M1（glTF `node.matrix` 旋转分解）、M2（accessor `componentType` / `normalized` / `sparse`）已修复；Electron 桌面端已按用户要求移除；其余条目仍为审查时状态。
+> **修复进度**：H1–H7 全部高优先级项已完成；中优先级 M1（glTF `node.matrix` 旋转分解）、M2（accessor `componentType` / `normalized` / `sparse`）、M3（管线缓存键轻量化 + 渲染侧管线变体缓存）、M4（动态缓冲差异脏区间上传）、M5（透明实例按相机深度排序）、M6（PBR 每张贴图独立 sampler）、M7（线性颜色管线：sRGB 输入解码 + 统一 tone mapping / sRGB 输出编码）、M8（Node3D 层级不变量：防成环 / 脏父链自动结算 / dispose 解除父子关系）、M9（layout 纳入 PipelineCache key）、M10（阴影自动拟合 / texelSize 与 bias 入 UBO / `ndc.z < 0` 越界）、M11（静态阴影缓存 + caster 签名）、M12（资源生命周期：renderer fallback 环境纹理 / 共享材质兜底纹理 / GLTF 可达资源过滤 / Skybox.fromUrls 失败清理）、M13（GLTFLoader 并发解码、image.uri、sampler、alphaMode MASK、失败清理、GLB chunk 边界校验与 KHR_materials_emissive_strength）、M14（OrbitControls 帧率无关阻尼 / 收敛跳过相机写入 / 初始 lookAt target 同步 / Camera eye 缓存与稳态 view/VP 缓存）、M15（Box3.setFromObject 默认 8 角点快速 AABB + precise 逐顶点回退；Geometry.boundingBox 标量扫描）、M17（Geometry / VertexBuffer / 动态缓冲输入校验、setIndex 索引范围、GPUContext device.lost / 带标签错误通知）已修复；测试中还附带修复了 Skybox 之后透明批次未恢复 frameBindGroup 的校验错误；Electron 桌面端已按用户要求移除；**M16 已按用户要求整体忽略**（不处理 `ShaderPreprocessor` / WGSL 重复结构提取）；其余条目仍为审查时状态。
 
 ---
 
@@ -72,21 +72,21 @@
 | :---: | :--- | :--- |
 | **M1**（✅ 已修复） | glTF 节点 `matrix` 的旋转部分被丢弃 | `GLTFLoader.ts:396-415` |
 | **M2**（✅ 已修复） | glTF accessor 一律按 float32 读取，`componentType` / `normalized` 被忽略 | `GLTFLoader.ts:454-485` |
-| **M3** | 每帧每个 batch 都把整段 WGSL `JSON.stringify` 成管线缓存 key | `ForwardRenderers.ts:402-451`、`PipelineCache.ts:57-74` |
-| **M4** | 动态缓冲每帧全量上传，无脏区 / 无变化跳过（README 描述为「脏切片局部上传」） | `DynamicBuffers.ts:116-128, 320-325` |
-| **M5** | 透明批次没有按相机距离排序 | `SceneBatcher.ts:141-162, 172-229` |
-| **M6** | PBR 四类贴图共用一个采样器；无 baseMap 时退化为 nearest、无 Mip 过滤 | `Material.ts:416-431`；`Texture.ts:163-166` |
-| **M7** | 颜色空间管线不完整：未做 sRGB 解码 / 编码，仅 PBR 做了 ACES | `Texture.ts:87-110`；`pbr.wgsl:306-313`；`lamber.wgsl` / `phong.wgsl` |
-| **M8** | Node3D 层级不变量有漏洞：可成环、局部更新留下过期世界矩阵、dispose 后 parent 残留 | `Node3D.ts:81-114, 160-189, 247-253` |
-| **M9** | PipelineCache 的 key 没有包含 `layout` | `PipelineCache.ts:57-74` |
-| **M10** | 阴影范围、光源距离、PCF texelSize、mapSize 多处硬编码 | `ShadowMapManager.ts:35, 85-87`；三份 WGSL 的 `calcShadow` |
-| **M11** | 阴影 Pass 与 UBO 每帧无条件重算 / 重绘，静止场景无缓存 | `ForwardRenderers.ts:187-190, 236-241`；`ShadowMapManager.ts:80-93, 124-136` |
-| **M12** | 资源生命周期遗漏：fallbackEnvTexture 未 destroy、每材质重复兜底纹理、glTF 未用贴图未释放 | `ForwardRenderers.ts:66-89, 454-461`；`Material.ts:153-159, 402-414`；`GLTFLoader.ts:250-273` |
-| **M13** | GLTF 贴图流程串行、全量预解码；忽略 sampler / uri；不支持 alphaMode MASK；失败无清理 | `GLTFLoader.ts:250-273, 286-308, 377-381` |
-| **M14** | OrbitControls / Camera 每帧路径：阻尼与帧率相关、lookAt 每帧 new Vec3、初始目标假设 | `OrbitControls.ts:41-69, 133-171`；`Camera.ts:60-99, 242-264` |
-| **M15** | Box3.setFromObject 逐顶点 CPU 变换；boundingBox 的 `.at()` + 逐点 expand 有优化空间 | `BoundingBox.ts:93-126`；`Geometry.ts:254-273` |
-| **M16** | ShaderPreprocessor 引用不存在的 chunks；公共 WGSL 结构被复制多份 | `ShaderPreprocessor.ts:1-8`；`shaders/lamber.wgsl` / `phong.wgsl` / `pbr.wgsl` |
-| **M17** | 防御性校验不足（setAttribute / push 长度 / 索引范围）；无 device.lost 处理 | `Geometry.ts:92-154`；`StaticBuffers.ts:54-76`；`DynamicBuffers.ts:320-325`；`GPUContext.ts:37-68` |
+| **M3**（✅ 已修复） | 每帧每个 batch 都把整段 WGSL `JSON.stringify` 成管线缓存 key | `ForwardRenderers.ts:402-451`、`PipelineCache.ts:57-74` |
+| **M4**（✅ 已修复） | 动态缓冲每帧全量上传，无脏区 / 无变化跳过（README 描述为「脏切片局部上传」） | `DynamicBuffers.ts:116-128, 320-325` |
+| **M5**（✅ 已修复） | 透明批次没有按相机距离排序 | `SceneBatcher.ts:141-162, 172-229` |
+| **M6**（✅ 已修复） | PBR 四类贴图共用一个采样器；无 baseMap 时退化为 nearest、无 Mip 过滤 | `Material.ts:416-431`；`Texture.ts:163-166` |
+| **M7**（✅ 已修复） | 颜色空间管线不完整：未做 sRGB 解码 / 编码，仅 PBR 做了 ACES | `Texture.ts:87-110`；`pbr.wgsl:306-313`；`lamber.wgsl` / `phong.wgsl` |
+| **M8**（✅ 已修复） | Node3D 层级不变量有漏洞：可成环、局部更新留下过期世界矩阵、dispose 后 parent 残留 | `Node3D.ts:81-114, 160-189, 247-253` |
+| **M9**（✅ 已修复，随 M3） | PipelineCache 的 key 没有包含 `layout` | `PipelineCache.ts:57-74` |
+| **M10**（✅ 已修复） | 阴影范围、光源距离、PCF texelSize、mapSize 多处硬编码 | `ShadowMapManager.ts:35, 85-87`；三份 WGSL 的 `calcShadow` |
+| **M11**（✅ 已修复） | 阴影 Pass 与 UBO 每帧无条件重算 / 重绘，静止场景无缓存 | `ForwardRenderers.ts:187-190, 236-241`；`ShadowMapManager.ts:80-93, 124-136` |
+| **M12**（✅ 已修复） | 资源生命周期遗漏：fallbackEnvTexture 未 destroy、每材质重复兜底纹理、glTF 未用贴图未释放 | `ForwardRenderers.ts:66-89, 454-461`；`Material.ts:153-159, 402-414`；`GLTFLoader.ts:250-273` |
+| **M13**（✅ 已修复） | GLTF 贴图流程串行、全量预解码；忽略 sampler / uri；不支持 alphaMode MASK；失败无清理 | `GLTFLoader.ts:250-273, 286-308, 377-381` |
+| **M14**（✅ 已修复） | OrbitControls / Camera 每帧路径：阻尼与帧率相关、lookAt 每帧 new Vec3、初始目标假设 | `OrbitControls.ts:41-69, 133-171`；`Camera.ts:60-99, 242-264` |
+| **M15**（✅ 已修复） | Box3.setFromObject 逐顶点 CPU 变换；boundingBox 的 `.at()` + 逐点 expand 有优化空间 | `BoundingBox.ts:93-126`；`Geometry.ts:254-273` |
+| **M16**（⏭ 按用户要求忽略） | ShaderPreprocessor 引用不存在的 chunks；公共 WGSL 结构被复制多份 | `ShaderPreprocessor.ts:1-8`；`shaders/lamber.wgsl` / `phong.wgsl` / `pbr.wgsl` |
+| **M17**（✅ 已修复） | 防御性校验不足（setAttribute / push 长度 / 索引范围）；无 device.lost 处理 | `Geometry.ts:92-154`；`StaticBuffers.ts:54-76`；`DynamicBuffers.ts:320-325`；`GPUContext.ts:37-68` |
 
 ### 低成本优化（L）与 README 修订（D）
 
@@ -268,6 +268,10 @@ updateAttribute(name, data): this {
 
 ### M3　每帧每个 batch 都重新拼整段 WGSL 当管线 key
 
+> **修复状态（2026-12-20）**：已修复。`core/PipelineCache` 现在先按源码取得缓存好的 shader module，再用 `WeakMap<GPUShaderModule, number>` / `WeakMap<GPUPipelineLayout, number>` 分配稳定数值 ID；缓存 key 只包含数值 ID 与小型管线状态（vertexBuffers / blend / formats / cull / depth 等），不再包含整段 WGSL（同时把 layout 纳入 key，见 M9）。渲染侧新增两级复用：`ForwardRenderer` 的 `materialPipelineCache`（`WeakMap<Material, MaterialPipelineEntry>`，按材质状态 + `WeakMap<Geometry, {vertexBuffers, pipeline}>` 缓存；比较 shaderCode / cullMode / depthWriteEnabled / depthCompare / transparent / pipelineLayout / colorFormat / depthFormat，任一变化才失效；顶点布局数组引用变化也失效）；`ShadowMapManager` 按 `Geometry` 缓存阴影管线（vertexBuffers 引用变化才重建）；`Skybox` 缓存自身 `GPURenderPipeline`（cache / 颜色格式 / 深度格式变化时重查）。透明混合状态提为模块常量 `TRANSPARENT_BLEND_STATE`。验证：PipelineCache 单测 11 项全过（50KB shader 的缓存键 JSON 最长 312 字节）；真实 WebGPU 18 项全过：预热创建 3 条管线（ShadowDepthPipeline / PBRPipeline / SkyboxPipeline），之后 3 帧不变时 0 次 `getRenderPipeline` 查询；`setColor` 0 次；cullMode / depthCompare / transparent 变化各 1 次后恢复 0；同材质+同几何体第二个 Mesh 0 次；新几何体主/阴影各 1 次（共 2）；几何体布局变化主/阴影各 1 次；纯变换变化 0 次；禁用/重新启用阴影 0 次；全程无 validation / uncaptured error。
+>
+> **附带修复**：测试透明状态失效路径时发现既有 bug —— `Skybox.render()` 把 `@group(0)` 设为天空盒 BindGroup 后，`ForwardRenderer` 直接绘制排在天空盒之后的透明批次，未重新绑定 `frameBindGroup`，触发 WebGPU 布局不匹配校验错误；已在 `ForwardRenderer.render` 中天空盒绘制完成后、透明批次之前恢复 `pass.setBindGroup(0, this.frameBindGroup)`。修复后透明路径渲染校验通过。
+
 **位置**：`ForwardRenderers.ts:414-439`（`drawBatchList` 对每个 batch 调 `getRenderPipeline`，传入完整 shader 源码）、`ShadowMapManager.ts:125-132`、`Skybox.ts:219-228`；`PipelineCache.ts:57-74` 会先 `JSON.stringify({ code: config.shaderCode, buffers, blend, ... })` 再 `Map.get`。
 
 **问题**：`JSON.stringify` 的输入包含整段 WGSL（PBR 约 11.5 KB、Phong/Lambert 约 6 KB），每个 batch 每帧重复序列化并计算字符串哈希；100 个 batch 意味着每帧约 1 MB 级临时字符串与对应 GC。这完全抵消了「缓存池」想省的开销。
@@ -275,6 +279,8 @@ updateAttribute(name, data): this {
 **建议**：让材质实例缓存自己的 `GPURenderPipeline` / 数值 `stateVersion`；key 用 (device, colorFormat, depthFormat, geometryLayoutVersion, cullMode, depthTest/Write, transparentVersion) 组合，状态变化时失效。或把 `PipelineCache` 的 API 改为接收稳定 key（数字 ID / 嵌套 WeakMap），而不是每次重新序列化 shader 源码。
 
 ### M4　动态缓冲只是「每帧全量上传」，没有文档说的「脏切片」
+
+> **修复状态（2026-12-20）**：已修复。`DynamicBufferBase` 新增 `uploadedCount`（GPU 已与 CPU 数据一致的前缀元素数）与 `[dirtyStart, dirtyEnd)` 脏区间；`writeElement()` / `writeElementRange()` 在写入前与上一份 CPU 数据逐元素比较（只比较 `values.length` 个 float，避免把 `DynamicUniformBuffer` 的 256B 对齐填充误判为变化），只有变化元素或尚未上传的新槽位才标脏；`upload()` 只调用一次 `bufferWrapper.write(slice, dirtyStart * elementByteSize)` 上传脏区间并清空它。`allocateStorage()` 扩容后把 `uploadedCount` 归零并标脏 `[0, currentCursor)`，确保新 GPUBuffer 全量重传已用元素；`pushVertices()` 增加数据长度须为 `elementFloatCount` 整数倍的 `RangeError` 校验。验证：假 GPUDevice 模拟 `queue.writeBuffer` 的字节输出，覆盖 storage / uniform / vertex 三类动态缓冲——相同数据新帧 0 写、单元素变化只写 16/24 字节、变化跨元素合并区间、256B 对齐槽位仅比较实际数据、扩容后新 buffer offset=0 全量重传、旧 buffer 在 `onSubmittedWorkDone` 后销毁，全部通过；真实 WebGPU 7 项全过：首帧模型矩阵 288B，之后静态帧 0 写，仅移动 slot1 写 offset=144/144B，仅移动 slot0 写 offset=0/144B，两个槽位同时变化合并写 offset=0/288B，全部渲染无 validation / uncaptured error。
 
 **位置**：`DynamicBuffers.ts:116-128`（`resetFrame` 只重置游标；`upload()` 永远 `subarray(0, currentCursor * elementFloatCount)` 一次写回）、`:320-325`、`:369-378`；对比 `readme.md:106,156` 的「脏切片局部上传」。`SceneBatcher.prepareBatches`（`:160-163`）每帧 reset → push 全部物体 → upload 全部矩阵。
 
@@ -284,6 +290,8 @@ updateAttribute(name, data): this {
 
 ### M5　透明批次没有排序
 
+> **修复状态（2026-12-20）**：已修复。`SceneBatcher` 移除按 `(Material, Geometry)` 分组的透明 map，改为每帧收集 `transparentMeshes` 扁平实例列表；`prepareBatches(scene, viewProjectionMatrix?, collectShadowCasters = true, viewMatrix?)` 新增可选 `viewMatrix` 参数，`ForwardRenderer.render` 传入 `camera.viewMatrix`。排序键为透明 mesh 的几何局部 AABB 中心经 `worldMatrix` 变换到世界后，再用 `viewMatrix` 变换得到的视空间 z（相机看向 -Z，z 越负越远）；按 z 升序（远→近）排序，随后按此顺序 `pushMeshInstance` 写入 `modelStorage`（`firstInstance` 连续），只把排序后**相邻且 Material / Geometry 相同**的实例合并为一个 `RenderBatch`。未传 `viewMatrix` 时保持遍历顺序（向后兼容旧调用）。不透明批次与阴影批次路径保持不变。验证：假 GPUDevice 驱动真实 SceneBatcher 全部通过——同材质 3 个透明实例合并 1 batch 且槽位 z = `[-3,0,2]`；A/B 材质交错的 4 个实例拆成 4 个单实例 batch、槽位 z = `[-5,-2,1,3]` 且 material 顺序 A,B,A,B；排序后相邻同材质合并为 `[matA×2(first=0), matB×1(first=2)]`；旋转相机（+X 看向原点）按视空间深度得到 x = `[-3,0,2]`；旧签名无 viewMatrix 保持 `[2,-3]` 遍历顺序；不透明/透明/阴影批次数量与槽位顺序回归正常。
+
 **位置**：`SceneBatcher.ts:141-162, 172-229`（transparent 单独 Map，但顺序只是「首次遇到材质 / 几何体的顺序」）；`ForwardRenderers.ts:266-279` 在天空盒之后按 batch 顺序画透明物体。
 
 **问题**：Alpha 混合结果依赖绘制顺序。两个半透明物体一前一后重叠时，按发现顺序画会得到错误的混合结果；目前没有按相机空间深度从远到近排序。
@@ -291,6 +299,8 @@ updateAttribute(name, data): this {
 **建议**：透明阶段按每个实例（最好是每个 batch 内实例）到相机的距离降序排列，并让 `modelStorage` 中的槽位顺序与绘制顺序一致（`firstInstance` 连续）；跨 batch 的透明实例需要拆 batch 或先排序再合批。短期也可以在文档中明确「透明物体请自行保证插入顺序」。
 
 ### M6　PBR 的四类贴图只绑定了 baseMap 的采样器
+
+> **修复状态（2026-12-20）**：已修复。`PBRMaterial` 的 `@group(1)` 布局在原有 0–6 号 binding 基础上新增 7–10 号 fragment sampler：7 = metallicRoughnessMap sampler、8 = normalMap sampler、9 = emissiveMap sampler、10 = occlusionMap sampler；binding 1 的 sampler 只服务于 baseMap（binding 2）。`getBindGroup()` 为每个 active map（真实贴图或对应 1×1 fallback）绑定其自身的 `sampler` 与 `view`；`pbr.wgsl` 中 normal / MR / emissive / occlusion 的 `textureSample` 分别改用对应 `normalSampler` / `metallicRoughnessSampler` / `emissiveSampler` / `occlusionSampler`，`baseSampler` 仅用于 `baseMap`。验证：假 device 捕获 `createBindGroup` 描述，20 项检查全过——五张贴图的 view / sampler 全部一一对应指定 binding、无 baseMap 时 binding 1 为 fallback nearest 且 binding 7–10 仍是各自真实 sampler、normalOnly 材质不拿 fallback nearest 采 normal、换 `normalMap` 后新 sampler 在 binding 8 生效；真实 WebGPU 编译 + 渲染全贴图材质与无 baseMap 的 normalOnly 材质、切换 normalMap 后重建绑定组均无 validation / uncaptured error。glTF `samplers` 定义的解析仍属 M13 范围。
 
 **位置**：`Material.ts:416-431`：`activeBase = map ?? fallbackWhiteTex`，然后 binding 1 的 sampler 与四个 texture binding 都使用 `activeBase.sampler`；而每个 `Texture2D` 有自己的 `sampler`（`Texture.ts:119-126` 从 SamplerCache 取）。`Texture2D.createSolidColor` 默认创建的是 `magFilter: nearest / minFilter: nearest`（`Texture.ts:163-166`）。
 
@@ -304,6 +314,8 @@ updateAttribute(name, data): this {
 
 ### M7　颜色空间管线不完整：输入未 sRGB 解码，输出未 gamma 编码
 
+> **修复状态（2026-12-20）**：已修复。输入侧：`GLTFLoader.getTexture(textureIndex, colorSpace)` 为 `baseColor` / `emissive` 使用 `rgba8unorm-srgb`（GPU 采样自动解码为线性），`metallicRoughness` / `normal` / `occlusion` 保持 `rgba8unorm` 线性数据；贴图缓存 key 改为 `${sourceIndex}:${format}`，同一图片跨颜色/数据用途会得到正确格式的独立纹理；`Texture.ts` 注释明确 `format` 语义，默认仍为线性 `rgba8unorm`。输出侧：按用户约束不抽公共 WGSL chunk，`wpAcesFilmic()` / `wpLinearToSrgb()` 直接内联重复写入各独立 shader 文件（Lambert / Phong / PBR 两份函数都有，Basic / Skybox 只需 OETF），`Material.ts` / `Skybox.ts` 直接 `?raw` 导入各自完整 wgsl（曾短暂使用共享 presentation chunk，已按用户要求撤回并删除 chunks 目录）。Lambert / Phong / PBR 输出改为 `wpLinearToSrgb(wpAcesFilmic(linearColor))`；Basic unlit 与 Skybox 仅做 `wpLinearToSrgb()` 保持显示参考色，alpha 不编码。`Skybox.fromUrls` / `createProceduralSky` 的 cube 纹理改为 `rgba8unorm-srgb`，PBR IBL 采样自动线性化，Skybox 片元输出前做 sRGB OETF。验证：loader 格式单元测试 6 项全过（格式序列 srgb,linear,linear,srgb,linear，同图跨格式独立缓存、同格式复用、bitmap 释放）；真实 WebGPU 5 项全过（compute 数值：`wpLinearToSrgb(0.18/0.5/1)=[0.46136,0.73536,1.0]`、`wpAcesFilmic(1)=0.8038` 与 JS 公式误差 <1e-3；`rgba8unorm-srgb` 2D 纹理 + Mipmap、sRGB 程序化天空盒、Basic/Lambert/Phong/PBR 渲染均无 validation / uncaptured error）。**说明**：这是对观感的真实改动（光照/贴图亮度与色调会变化），本次仅做数值与校验测试，未做修改前后的视觉 A/B 截图；如需可按实际 demo 画面微调曝光/ACES 参数。Canvas 仍用 preferred format（通常非 sRGB），由片元着色器显式编码；`ForwardRenderer` 的 1×1×6 中性环境 fallback 仍是线性 `rgba8unorm`（仅作 IBL 常数占位）。
+
 **位置**：`Texture.ts:87`（默认 `rgba8unorm`；`fromImageBitmap` 没有按用途选 sRGB 格式）、`GLTFLoader.ts:263-265`（所有贴图同一格式）、`pbr.wgsl:306-313`（只做 ACES Filmic，output 直接写 `finalColor`，没有做线性 → sRGB 的编码）；`lamber.wgsl:177`、`phong.wgsl:185` 甚至没有 tone mapping。`GPUContext.ts:60` 使用 `getPreferredCanvasFormat()`，通常是 `bgra8unorm`（非 sRGB）。
 
 **问题**：
@@ -316,29 +328,39 @@ updateAttribute(name, data): this {
 
 ### M8　Node3D 层级不变量有三个边界漏洞
 
+> **修复状态（2026-12-20）**：已修复。(1) `add(child)` 沿 `this` 的祖先链（含 `this` 自身）检查，若 `child` 是自身或祖先（`c.add(a)` / `b.add(a)` / `a.add(a)`）则直接 `return this`，不 remove 也不修改任何父子关系；合法 reparent（含子树移动）仍正常。(2) `updateWorldMatrix(updateParents=false, ...)` 在 `this.parent.worldDirty` 为真时仍先调用 `parent.updateWorldMatrix(true, false)` 结算父链再计算自身，避免用旧父矩阵后清掉自己的 `worldDirty`；`updateChildren=false` 留下的脏子树之后从根更新仍可修正，父链结算后不会重复递增 `worldMatrixVersion`。(3) `dispose()` 先 `this.parent.remove(this)` 解除自身与父节点的关系，再用 `this.children.slice()` 快照递归 dispose 并最终清空 children；每个子节点在 dispose 开头会从父 children 中摘除并置 `parent = null`，因此不会在 for-of 中因 splice 跳过兄弟节点，已销毁节点也不再残留于 `parent.children`。验证：纯 `Node3D` 临时测试 23 项全过——成环尝试被忽略且原 a→b→c 树不变、traverse 仍访问 3 个节点；父移动 1→10 后直接 `c.updateWorldMatrix()` 得到 c.x=12、g.x=12（旧实现会停在 3 并永久 stale）；直接更新孙节点得到 p=5,c=2→g.x=7,y=1；`updateChildren=false` 后 g 仍脏、随后从根更新修到 x=8；`dispose(root)` 销毁 5 个节点各一次且全部 parent=null / children 为空；非根子树 dispose 后从 `root.children` 摘除、兄弟保留；正常 reparent 不产生重复。
+
 1. **`add()` 可形成环**（`Node3D.ts:92-101`）：只挡了 `child === this`，没有检查 child 是否为本节点的祖先。`a.add(b); b.add(a)` 之后 `updateWorldMatrix` / `traverse` 会无限递归。建议沿 `child` 的祖先链检查是否包含 `this`。
 2. **局部 `updateWorldMatrix()` 可能留下过期世界矩阵**（`:81-87, 160-189`）：默认 `updateParents = false`。若父节点已 `setPosition` 变脏，直接调用子节点的 `updateWorldMatrix()`，子节点会用旧的父 `worldMatrix` 计算并清掉自己的 `worldDirty`；之后调用父的 `updateWorldMatrix()` 时父已变干净，子节点 `worldDirty` 也是 false，于是子节点永久保留旧世界矩阵。建议：`updateParents=false` 且祖先仍脏时也强制向上更新，或不要清掉子节点的 `worldDirty`；团队约定只从根更新并写进文档。
 3. **`dispose()` 不解除父子关系**（`:247-253`）：清空 `children` 后没有 `child.parent = null`；外部持有的旧子节点仍指向已被清空的父节点。建议遍历时顺手清 parent。
 
 ### M9　PipelineCache 的 key 没有包含 `layout`
 
+> **修复状态（2026-12-20）**：已随 M3 修复。`PipelineCache` 通过 `WeakMap<GPUPipelineLayout, number>` 给显式 layout 分配 ID 并放进 cache key，`undefined`（auto layout）使用 ID `0` 单独区分。PipelineCache 单测验证：同一配置但不同 explicit layout 创建不同 pipeline；相同 explicit layout 复用；auto layout 有独立缓存槽。源码位置见 M3 修复说明。
+
 `PipelineCache.ts:57-74`：`cacheKey` 序列化了 shader / entry / buffers / colorFormat / depthFormat / cull / topology / blend / depth，但**没有 `config.layout`**（也没有 label）。两个配置只在 `GPUPipelineLayout` 不同时会命中同一个缓存，返回用另一个 layout 创建的 pipeline → 绑定组布局不匹配。目前各调用方的 shader 各不相同，暂时没撞上，但这是随时可能爆的隐性风险。建议用 `WeakMap<GPUPipelineLayout, number>` 给 layout 分配 ID 放进 key（`layout:"auto"` 也要单独区分）。
 
 ### M10　阴影质量参数多处硬编码
+
+> **修复状态（2026-12-20）**：已修复。`ShadowMapManager` 新增自动/手动阴影边界：`autoFit` 默认 `true`，`SceneBatcher` 遍历时对所有不透明 caster（包含被主相机剔除、进入 `shadowOnlyGroupMap` 的 caster，排除透明物体）累计世界 AABB 并集；`update(light, casterBounds)` 以包围球半径 + `fitPadding`（默认 0.5）拟合正交相机并做 texel snapping，`near/far/lightDistance` 不再固定为 0.5/40/18。保留手动模式 `setShadowBounds({left,right,bottom,top,near,far,lightDistance})`、`useAutoShadowBounds()`，`autoFit` / `fitPadding` / `shadowBias` 可配置并递增 `settingsRevision`。FrameUniforms 的 `spotLightCountAndFlags.zw` 现在写入 `1/mapSize` 与按 `far-near` 归一化的 bias；**`lamber.wgsl` / `phong.wgsl` / `pbr.wgsl` 三份独立 shader 分别内联修改**，各自读取 `frame.spotLightCountAndFlags.z/.w`、各自补 `ndc.z < 0.0 || ndc.z > 1.0` 越界判断（未抽公共 WGSL chunk）。验证：真实 WebGPU 联合测试 50 项全过——3 类/大小 AABB 自动拟合后 8 个角点全部落在 NDC（x/y∈[-1,1]、z∈[0,1]）；亚 texel 平移后光源 VP 最大差 8.94e-8；`mapSize=512` 的 `texelSize=1/512`；Frame UBO `z=1/2048`、`w=depthBias` 与实际值一致；自动/手动/恢复切换、bias/padding 变更均正确触发重绘；全程无 validation / uncaptured error。
 
 - `ShadowMapManager.ts:35`：正交相机固定 `[-8, 8] × [-8, 8]`、near 0.5、far 40；`:85-87` 光源位置固定 `target + direction * 18`。场景大于 ±8 时阴影直接被裁掉；目标物很小时 2048 贴图分辨率被浪费。
 - 三份 WGSL 的 `calcShadow` 都把 `texelSize = 1.0 / 2048.0` 写死（`lamber.wgsl:106`、`phong.wgsl:95`、`pbr.wgsl:142`），而 `ShadowMapManager` 构造函数明明接受 `mapSize` 参数（`:30`）。一旦传入非 2048，PCF 偏移就是错的；改代码时也容易漏改三处。
 - `outOfBounds` 只判断 `ndc.z > 1.0`，没有处理 `ndc.z < 0.0`（位于光源近平面之后）的情况（三份 shader 相同）。
 
-**建议**：提供 `setShadowBounds()` 或根据场景包围球自动拟合（并做 texel 对齐防抖）；把 `texelSize`、`bias` 等放进 FrameUniforms；光照相机参数可配置；把阴影数学抽成公共 WGSL chunk（见 M16）。
+**建议**：提供 `setShadowBounds()` 或根据场景包围球自动拟合（并做 texel 对齐防抖）；把 `texelSize`、`bias` 等放进 FrameUniforms；光照相机参数可配置；三份材质 shader 的 `calcShadow` 同步修改（按用户约束不抽公共 WGSL chunk，每种材质保持独立 wgsl、共享数学重复内联；见 M16 状态说明）。
 
 ### M11　阴影 Pass 每帧无条件重算 / 重绘
+
+> **修复状态（2026-12-20）**：已修复。`SceneBatcher.prepareBatches` 新增返回 `shadowBounds` 与 `shadowCastersChanged`；caster 签名由遍历到的所有不透明 caster 的 `Mesh` 引用、`worldMatrixVersion`、`Geometry` 引用和新增的 `Geometry.version` 逐项组成（引用+版本比较，非累加哈希）。`Geometry.version` 在 `setAttribute` / `updateAttribute` / `setIndex` 成功时递增。`ForwardRenderer.render` 调整顺序：先 `prepareBatches`，再根据 `shadowCacheValid`、`settingsRevision`、光源 direction、target、caster 签名判断是否失效；仅失效时调用 `shadowManager.update()` 并录制 Shadow Pass，否则复用现有深度图；`enableShadows=false` 时跳过阴影 Pass 并将缓存标为无效，重新开启第一帧必定重绘。验证：真实 WebGPU 包装 `shadowManager.update/renderPass` 计数 50 项检查全过——首帧各 1 次，之后静态帧 0 次；移动主相机 / 改材质颜色、instanceColor、光源颜色强度、环境光 / 移动透明物体均 0 次；移动不透明 caster、`updateAttribute` 几何版本、切换 caster 可见性、切换 `material.transparent`、增删 caster、改光源方向、手动 bounds/target/fitPadding/shadowBias、关再开阴影各恰好 +1 次，随后静态帧回到 0 次；全程无 validation / uncaptured error。
 
 `ForwardRenderers.ts:187-190` 每帧 `shadowManager.update()` 并上传 UBO；`:236-241` 每帧重画整个阴影 Pass；`ShadowMapManager.ts:124-136` 每个 batch 再走一次 pipeline 查找。即使**场景静止、光源未动、阴影目标未变**，也完整重做一遍。
 
 **建议**：为场景维护聚合版本（例如根节点的 `worldMatrixVersion` 总和 + 光源 direction / target / enabled 的变更计数），无变化时跳过 `update` + 阴影 Pass，复用现有深度图；再配合 H2 的独立 caster 列表做光源视锥剔除。动画场景收益有限，静态展示 / 编辑器场景收益明显。
 
 ### M12　资源生命周期遗漏
+
+> **修复状态（2026-12-20）**：已修复。`ForwardRenderer.destroy()` 现在销毁 `fallbackEnvTexture`（1×1×6）。材质兜底纹理改为按 `GPUDevice` 共享：模块内 `WeakMap` + 引用计数，首个真正需要 fallback 的材质获取共享 `{white, flatNormal}`，所有标准材质与无贴图 PBR 共用同两份 1×1 纹理；PBR 五张贴图全部提供时不创建任何 fallback；`Material.destroy()` 只释放自己的引用，最后一个引用释放时才销毁共享纹理并清除 `WeakMap` 项，重复 destroy 安全，之后新材质可重新获取。`GLTFLoader.buildScene` 先遍历当前 `scene` 的节点图得到可达 mesh / material 集合，只构建可达 mesh、只为可达 material 解码贴图与创建材质（不可达资源不再创建 GPU 对象）。`Skybox.fromUrls` 改为逐张检查 `res.ok`，fetch / createImageBitmap / copyExternalImageToTexture / Skybox 构造任意一步失败都会在 `finally` 关闭已创建的 bitmap，复制/构造异常时还会销毁已创建的 cube texture；成功路径同样在 finally 关闭全部 bitmap。验证：假 device 单元测试 23 项全过——5 个材质（3 标准 + 2 PBR）只建 2 张共享 fallback、绑定组引用同一纹理、destroy 一个不影响其他引用、最后一个释放各销毁一次、重复 destroy 安全、重新获取有效；全贴图 PBR / 带图标准材质建 0 张 fallback；GLTF 仅解码可达 material 的 1 张图片且只构建可达 mesh（3 个顶点缓冲）、不可达材质/网格不创建资源；Skybox HTTP 失败关闭已有 bitmap、后续 decode 失败关闭前序 bitmap、copy 第 3 层失败关闭全部 6 个 bitmap 并销毁 cube texture、成功关闭全部 6 个并只创建 1 张 texture。真实 WebGPU 4 项全过：5 个无贴图材质共享 fallback 渲染两帧、`renderer.destroy()`（含 fallbackEnvTexture / skybox / shadow 资源）均无 validation / uncaptured error。
 
 - `ForwardRenderers.ts:66-89` 创建的 `fallbackEnvTexture` 在 `destroy()`（`:454-461`）里**没有 destroy**，释放渲染器后 1×1×6 的纹理仍在。
 - 每个无贴图的标准材质各自建一张 `ownedFallbackTex`（`Material.ts:153-159`）；每个 PBR 材质各自建 `fallbackWhiteTex` + `fallbackFlatNormalTex`（`:402-414`），即使 baseMap 存在，white 纹理仍会创建。材质多时浪费 GPU 对象，建议按 device 共享兜底纹理（只在销毁 renderer/device 时销毁一次）。
@@ -347,11 +369,15 @@ updateAttribute(name, data): this {
 
 ### M13　GLTF 贴图流程的健壮性与能力缺口
 
+> **修复状态（2026-12-20）**：已修复。加载顺序为可达性过滤（M12）→ 收集可达材质引用的 source → `Promise.allSettled` 并发解码每个唯一 source 一次 → 创建纹理/材质/几何体。`image.bufferView` 与 `image.uri`（data URI、相对/绝对外部 URL）均支持；`load(url)` 把 `url` 传给 `parseGLB(buffer, factory?, baseUrl?)`，相对 baseUrl 会先基于 `location.href` 解析为绝对地址再解析 image.uri。纹理 GPU 上传 / Mipmap 生成仍逐张同步执行，但 CPU bitmap 解码已并发且同 source 不再重复解码。`textures[i].sampler` 现解析为 `GPUSamplerDescriptor`：mag 9728/9729 → nearest/linear，min 9728/9729 → 无 mipmap（`generateMipmaps=false`，mipLevelCount=1），9984/9985/9986/9987 → 对应 min/mipmap 组合，wrapS/T 33071/33648/10497 → clamp-to-edge/mirror-repeat/repeat，缺省值按 glTF 规范（LINEAR / LINEAR_MIPMAP_LINEAR / REPEAT）；纹理缓存 key 加入 sampler 配置，同一 source 使用不同 sampler 时各自创建带正确采样器的 `Texture2D`。`alphaMode: "MASK"` / `alphaCutoff`（默认 0.5）已支持：`BaseMaterialOptions.alphaCutoff` 进入 `Material`，四份独立 shader 各自新增 `alphaParams: vec4<f32>` 并在 `alphaCutoff > 0 && alpha < alphaCutoff` 时 `discard`；材质 UBO 变为 Basic/Lambert 8 floats、Phong 12 floats、PBR 16 floats；BLEND 仍设 `transparent=true` 且关闭 depthWrite。另支持 `KHR_materials_emissive_strength`（乘入 emissiveFactor）。失败清理：`buildScene` 外层记录本次创建的 textures / geometries / 内置 materials / bitmaps，任何步骤抛错时释放 GPU 资源并关闭 bitmap；自定义 `materialFactory` 返回的材质归调用方，不重复 destroy。`parseGLB` 校验 `<12` 字节、chunk header 越界、chunkLength 超过剩余长度，均抛出可读 Error 而非原生 RangeError。验证：假 device 单测 22 项全过（3 项 GLB 越界；data URI 原样 fetch、相对 image.uri 基于 baseUrl 解析；3 个唯一 source 仅 3 次 bitmap 解码且全部 close；同图不同 sampler → 2 张纹理；格式/顺序 sRGB-linear-linear-sRGB、mipLevelCount 1/1/2/2；采样器描述符 nearest/linear/mipmapFilter/clamp/mirror-repeat 转换；MASK 0.35 → transparent=false+cutoff=.35、BLEND → transparent=true+cutoff=0；中途 invalid accessor 失败后 texture/buffer 全销毁、bitmap 关闭；fetch 500 失败关闭已解码 bitmap 且无纹理残留；四类材质 UBO 长度 8/12/16 且 cutoff 位于末尾 offset 4/8/12，setter clamp [0,1]）。真实 WebGPU 3 项全过：四类材质带 `alphaCutoff=0.5` 编译并渲染两帧，无 validation / uncaptured error。**仍为 Roadmap**：`KHR_texture_transform`、Draco / Meshopt / KTX2 压缩解码未实现。
+
 `GLTFLoader.ts:250-273` 的图片解码是 `for ... of` 里逐个 `await createImageBitmap`，且每张都立刻 `Texture2D.fromImageBitmap`（内部还会 submit 一次 Mipmap 生成命令），贴图多时加载时间线性累积；`buildScene` 途中任何一步抛错，之前创建好的纹理 / 几何体 / 材质都不会清理（没有 `try/catch/finally`）。
 
 能力边界：只认 `image.bufferView`，`image.uri`（data URI 或外部路径）直接变 `null`；`textures[i].sampler` 被忽略（永远 repeat + 线性 Mip）；`alphaMode: "MASK"` 与 `alphaCutoff` 未实现（`GLTFLoader.ts:302` 只判断了 `BLEND`，半透明裁切会变不透明）；`KHR_texture_transform`、`KHR_materials_emissive_strength`、Draco / Meshopt / KTX2 未支持（可列入 Roadmap）。另外 `parseGLB` 没有校验 chunkLength 是否越过 buffer 尾部，畸形文件会抛原生 RangeError 而不是可读错误。
 
 ### M14　OrbitControls / Camera 每帧路径与初始目标
+
+> **修复状态（2026-12-20）**：已修复。`OrbitControls.update(dt = 1/60)` 改为帧率无关指数阻尼：`dampingFactor`（默认 0.12）作为 60Hz 参考帧的每帧比例，`lambda = -ln(1 - factor) × 60`，实际 `alpha = 1 - exp(-lambda × dt)`；`dt` 限制在 `[0, 0.1]` 秒（NaN 回退 1/60）；禁用阻尼时仍即时吸附，数值收敛阈值 1e-6。记录上一次已写入相机的 yaw/pitch/radius/target 与 `hasAppliedCamera`：只有状态变化、target 变化（含 `setTarget` / 直接改 target）或首帧才调用 `setPosition().lookAt()`，收敛后的静态帧不再标脏相机。四个 demo 的 rAF 循环都改为用时间戳计算 dt 传入 `controls.update(dt)`。初始目标：`PerspectiveCamera` 新增 `isLookAtActive` 与 `getLookAtTarget(out?)`（返回拷贝）；`OrbitControls` 构造函数在相机已 lookAt 时以该目标为球心，`syncFromCamera()` 仍保留手动 target 反推工作流的旧语义。Camera 每帧路径：`PerspectiveCamera` / `OrthographicCamera` 缓存复用 `eye: Vec3`（不再 `vec3.fromValues` 每帧分配）；`PerspectiveCamera.updateCameraMatrices()` 以 `worldMatrixVersion + useLookAt 模式 + projectionVersion` 作为缓存键，未变化的稳态直接提前返回，位置/父级变化、lookAt、cancelLookAt、`updateProjectionMatrix()` 均正确失效。验证：纯逻辑单测 27 项全过——lookAt(1,2,3) 构造控制器后 target/radius/yaw/pitch 正确；未 lookAt 的手动 target + syncFromCamera 保留 target；60Hz 与 144Hz 跑同样 0.25s yaw/pitch 一致（差 <1e-6），与 `1-exp(-lambda*dt)` 公式一致；`update()` 默认等于 `update(1/60)`；`update(10)` 等价 `update(0.1)`；关闭阻尼即时吸附；稳态连续更新无 setPosition/lookAt，旋转/收敛后重新计数仍为 0，`setTarget` 后下一帧重新写入；view/VP 哨兵证明未变化时跳过、位置/lookAt/投影/cancelLookAt 变化时重算；OrthographicCamera 正常。真实 WebGPU 集成测试 6 项全过：ForwardRenderer + OrbitControls 阻尼旋转 8 帧相机 VP 有变化、120 次更新后收敛、稳态 VP 不再变化、全程无 validation / uncaptured error。
 
 - **阻尼与帧率相关**：`OrbitControls.ts:133-158` 的 `value += (target - value) * dampingFactor` 是每帧固定比例，60Hz 与 144Hz 的手感和收敛速度不同。建议按 dt 用 `1 - Math.exp(-lambda * dt)`。
 - **每帧都标脏相机**：`update()` 结尾（`:169-171`）总是 `setPosition() + lookAt()`，即使已经收敛到目标附近；`lookAt` 不 `cancelLookAt`，`PerspectiveCamera.updateCameraMatrices`（`Camera.ts:81-92`）每帧都走 `mat4.lookAt` 并 **`vec3.fromValues` 新建眼睛向量**（`OrthographicCamera` 在 `:248-253` 同样每次新建）。README 强调的 zero-GC 只覆盖了视锥，建议缓存 `eye: Vec3`，并在没有输入且已收敛时跳过更新。
@@ -360,6 +386,8 @@ updateAttribute(name, data): this {
 
 ### M15　Box3 / boundingBox 的逐顶点 CPU 计算
 
+> **修复状态（2026-12-20）**：已修复。`Box3.setFromObject(root, precise = false)` 默认走快速路径：对每个仍存在 CPU `position` 的 Mesh，把其缓存局部 `geometry.boundingBox` 的 8 个角点乘上相对 root 的矩阵 `invRootWorld × node.worldMatrix`，用标量 min/max 直接合并为 root 本地空间 AABB（不再逐顶点 `vec3.transformMat4` / `expandByPoint`）。快速路径是保守包围盒（旋转后的 OBB 包围盒略大于真实紧致 AABB），作为剔除/适配包围体足够；`precise = true` 回退逐顶点变换，同样改为直接下标与标量矩阵运算。空 `positions` 仍跳过（保持旧语义），root 自身是 Mesh 也包含在结果中。`fitModelToSize(model, targetSize=2.0, precise=false)` 透传 precise，并注明会覆盖 model 根节点 position/scale 的既有设计。`Geometry.boundingBox` 改为一次扫描 `positionData` 的标量 min/max，去掉每顶点 `.at()` 与 `expandByPoint` 调用；仍惰性缓存，`updateAttribute(position)` 失效逻辑与空几何 `[-0.5,0.5]^3` 兜底保持不变。验证：纯逻辑单测 16 项全过——手工 4 点 AABB 正确、缓存复用同一 Box3、updateAttribute 后新 bounds 生效、空几何兜底；5 万顶点随机数据与参考扫描逐分量 f32 一致；无旋转场景 fast == precise == 手工期望；45° 旋转三角网格 precise 与逐顶点手算一致，fast 为保守 AABB 且 maxY 从 √0.5 扩大到 √2，并完整包含 tight；root 世界平移不影响 root-local 结果；空 root 为空盒，root 自身 Mesh 可被包含；fitModelToSize 仍包装/缩放模型并接受 precise 参数。
+
 `BoundingBox.ts:93-126` 的 `setFromObject` 对每个 Mesh 的每个顶点做一次 `vec3.transformMat4` 再 `expandByPoint`（`fitModelToSize` 时对每个模型至少几千到几万次）。其实每个 Mesh 的 `geometry.boundingBox` 已经缓存了局部 AABB，常见做法是变换 8 个角点再合并（对旋转后的精确 AABB 会略松，但作为包围体完全够用）。只有确实需要「紧致 AABB」时才回退到逐顶点。`Geometry.boundingBox` 的循环（`Geometry.ts:254-273`）用了 `.at()` 与 `Math.min/Math.max` + `vec3.set`，在百万顶点级别的计算可以改成直接下标读写的紧循环。`fitModelToSize` 会覆盖根节点原有 position / scale（按当前设计如此），对已带非单位变换的根节点需注意。
 
 ### M16　WGSL 公共片段重复 + 一个指向不存在文件的死模块
@@ -367,7 +395,11 @@ updateAttribute(name, data): this {
 - `ShaderPreprocessor.ts:1-2` 从 `../shaders/chunks/common.wgsl?raw` 与 `shadow.wgsl?raw` 导入，但 `src/shaders/chunks/` 不存在（`Test-Path` 为 False）。目前没有入口 import 它，所以 `tsc` 因 `vite/client` 的 `*?raw` 通配声明而通过；**一旦有人用 `preprocessShader`，Vite 会因找不到文件报错**。要么删掉它，要么补上 chunks 并真正接入。
 - `FrameUniforms` / `PointLight` / `SpotLight` / `ObjectMatrices` 与 `calcShadow` 在 `lamber.wgsl`、`phong.wgsl`、`pbr.wgsl`（以及 `basic.wgsl`、`shadowDepth.wgsl` 的结构体）里复制了多份；README 里「ObjectMatrices 128B」的过时描述就是这种漂移的结果（实际 144B，见 D1）。建议把共享结构体、`calcShadow`、`texelSize` 抽成 `chunks/`，用 `preprocessShader` 展开；或者 build 时生成一份。改其中一处时其余几处要同步。
 
+> **状态（2026-12-20）**：**M16 按用户要求整体忽略，不作为后续修复项。** WGSL 不抽公共 chunk、不做 TS 字符串拼接；每种材质保持独立一个 `.wgsl` 文件，即使共享变量、结构体、函数也必须在各自文件中重复内联。`ShaderPreprocessor` 不删除、不补 chunks、不接入构建。M16 的“抽 chunks”建议作废；M10 的 `calcShadow` / `texelSize` / `bias` 修改必须在三份材质 shader 中分别同步，M7 曾短暂引入的 `presentation.wgsl` 共享 chunk 已撤回并删除。
+
 ### M17　防御性校验与设备丢失处理不足
+
+> **修复状态（2026-12-20）**：已修复。输入校验：(1) `Geometry.setAttribute` 在修改 `positionData` / 旧缓冲之前校验 `itemSize` 必须是 1–4 整数、`data.length % itemSize === 0`、与已有属性的顶点数一致；失败抛出带属性名 / 数量的 RangeError 且不产生任何状态变化（不销毁旧 buffer、不清包围盒、不递增 version）。`Geometry.setIndex` 在有属性时检查最大索引 < vertexCount，失败保留旧 IndexBuffer。`VertexBuffer` 在分配 GPU buffer 前校验 `arrayStride` 为正的 4 的倍数、`data.byteLength` 可被 stride 整除，保证 `vertexCount` 为整数。(2) 动态缓冲 `DynamicBufferBase.assertElementValues` 拒绝单次写入超过 `elementFloatCount` 的 `values`；`DynamicStorageBuffer.push` / `DynamicUniformBuffer.allocateAndWrite` 在 `ensureCapacity` 与推进游标前调用，失败不污染状态；短于对齐槽位仍允许（256B 对齐的 mat4 uniform）。`DynamicVertexBuffer.pushVertices` 保持 elementFloatCount 整数倍校验。错误处理：(3) `GPUContext` 构造时监听 `uncapturederror` 与 `device.lost`；`create(canvas, label="GPUContext")` 可传标签，新增 `GPUContextErrorInfo`、`onError(listener)`（返回退订函数）、`isDeviceLost`、`lastError`、`lostInfo`、`deviceLost`。未捕获错误日志为 `[WebGPU uncaptured error] <label>: <message>` 并带原始 GPUError；`device.lost`（非主动 destroy / 非 reason="destroyed"）设置状态、通知 listeners，并在 DedicatedWorker 中自动 `postMessage({type:"gpu-error", kind:"device-lost", label, reason, message})`；`main.ts` 收到后显示不可忽略的设备丢失错误浮层（不自动重建 device，提示刷新页面）；主动 `gpu.destroy()` 导致的 destroyed 不触发错误事件/主线程通知。验证：假 device 单测 38 项全过（itemSize 0/5/-1/2.5/NaN 拒绝；长度不整除拒绝且 state 不变；不同属性顶点数不一致拒绝且旧 buffer 不销毁；非法 position 替换保持原 positions/version；color itemSize4 正常；VertexBuffer 非法 stride/长度不创建 buffer、合法 vertexCount 整数；setIndex 越界抛 RangeError 且旧索引保留、Uint32 有效；storage/uniform 超长拒绝不推进 count/uniform cursor，短写仍允许；pushVertices 非整数倍拒绝不推进 vertexCount；GPUContext uncapturederror 的 label/message/onError/console 日志；device.lost 状态/listener/lostInfo 与 worker postMessage 形状；退订生效；主动 destroy 抑制 destroyed 事件）。真实 WebGPU 集成 4 项全过：使用新 GPUContext 加载真实 DamagedHelmet.glb（GLTF + Geometry 校验 + fitModelToSize + PBR/天空盒渲染）两帧无 validation / uncaptured error，正常路径 `isDeviceLost=false, lastError=null`，主动 `gpu.destroy()` 不产生 device-lost 错误。**未实现**：设备丢失后自动重建整个 device / 场景（当前只通知 + 浮层提示刷新）。
 
 - `Geometry.setAttribute`（`Geometry.ts:92-154`）：不校验 `itemSize`（1–4 之外会拼出非法 `float32x5` / `float32x0` 格式）、不校验 `data.length` 能否被 `itemSize` 整除、不校验各属性顶点数一致；`VertexBuffer.vertexCount = data.byteLength / arrayStride`（`StaticBuffers.ts:73`）可能是小数。
 - `DynamicStorageBuffer.push` / `DynamicVertexBuffer.pushVertices` 没有校验 `values.length` 是否符合元素大小，过长会 `data.set` 越界或写到下一个槽位。
@@ -393,7 +425,7 @@ updateAttribute(name, data): this {
 | 编号 | README 位置 | 现状描述 | 建议 |
 | :---: | :--- | :--- | :--- |
 | **D1** | `readme.md:89-91`、`:131` | `@group(2)` 写的是 128 Bytes / 物体（model + normalMatrix） | 实际为 **144 Bytes**（`SceneBatcher.ts:19` `Float32Array(36)`、`:45-51` 传入 144）：`model` + `normalMatrix` + `instanceColor: vec4<f32>`。补上 `instanceColor` 字段与 144 字节说明 |
-| **D2** | `readme.md:106`、`:156` | 动态缓冲「脏切片局部上传」 | 当前 `upload()` 每次都写 `0 .. currentCursor`，无脏区逻辑；先改文案，或实现后再改回（见 M4） |
+| **D2**（已随 M4 解决） | `readme.md` 动态缓冲「脏切片局部上传」 | 已实现基于差异比较的脏区间上传：未变化元素不写 GPU、仅写变化区间、扩容后全量重传；README 已补充为「差异比较的脏区间局部上传」 |
 | **D3**（已随 H3 修复） | `readme.md:27`、`:181` | GLTFLoader「完整 PBR 贴图提取」「还原……完整 PBR 贴图集」 | 已修复：loader 现读取 `baseColor` / `metallicRoughness` / `normal` / `emissive` / `occlusion` 五类贴图与对应因子，默认非 Unlit 材质走 `PBRMaterial`；README 已补全贴图与因子清单、按需解码说明 |
 | **D4** | `readme.md:175` | PBR「基于天空盒 Mipmap 的 IBL 真实环境漫反射与镜面反射」 | 实现是基于 mip 层的近似（`pbr.wgsl:244-265` 的 `envBRDF` 标量近似，无预卷积 / 无 BRDF LUT）；`Skybox.fromUrls` 还不生成 mip。建议改成「近似环境光照（mip 反射）」，并注明 6 图模式无粗糙度模糊 |
 | **D5** | `readme.md:131` | Pass 2 主通道的 @group(0) 绑定只列了 5 项（frameUBO、点光、阴影深度、阴影采样器、聚光） | 同文档上方虽写了 binding 5/6，但 Pass 表漏了 `envMap`（binding 5）与 `envSampler`（binding 6）；补全使两张表一致 |
@@ -435,7 +467,7 @@ updateAttribute(name, data): this {
 
 10. **H3** PBR 接入（先打通 baseColor + normal + MR + emissive + 系数，再谈 occlusion / 扩展）。
 11. **M1** matrix 旋转、**M2** componentType / normalized、**M13** sampler / uri / alpha MASK / 失败清理。
-12. **D1–D6** README 修订；**M16** 处理 ShaderPreprocessor（删或补 chunks）。
+12. **D1–D6** README 修订；~~**M16** 处理 ShaderPreprocessor（删或补 chunks）~~（按用户要求整体忽略）。
 
 ### 第 4 批：性能与体验
 

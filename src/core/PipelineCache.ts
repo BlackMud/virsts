@@ -37,7 +37,10 @@ export interface PipelineConfig {
 export class PipelineCache {
   private readonly device: GPUDevice;
   private readonly shaderCache = new Map<string, GPUShaderModule>();
+  private readonly shaderIds = new WeakMap<GPUShaderModule, number>();
   private readonly pipelineCache = new Map<string, GPURenderPipeline>();
+  private readonly layoutIds = new WeakMap<GPUPipelineLayout, number>();
+  private nextCacheId = 1;
 
   constructor(device: GPUDevice) {
     this.device = device;
@@ -53,11 +56,36 @@ export class PipelineCache {
     return module;
   }
 
+  /** 为已缓存的 shader module / pipeline layout 分配稳定数值 ID，避免把整段 WGSL 放进缓存键 */
+  private getShaderId(module: GPUShaderModule): number {
+    let id = this.shaderIds.get(module);
+    if (id === undefined) {
+      id = this.nextCacheId++;
+      this.shaderIds.set(module, id);
+    }
+    return id;
+  }
+
+  private getLayoutId(layout: GPUPipelineLayout | undefined): number {
+    if (!layout) return 0; // 0 代表 auto layout
+    let id = this.layoutIds.get(layout);
+    if (id === undefined) {
+      id = this.nextCacheId++;
+      this.layoutIds.set(layout, id);
+    }
+    return id;
+  }
+
   // 获取或创建 RenderPipeline
   getRenderPipeline(config: PipelineConfig): GPURenderPipeline {
-    // 生成配置指纹作为缓存 Key
+    const shaderModule = this.getShaderModule(config.shaderCode, config.label);
+
+    // 生成轻量配置指纹作为缓存 Key：
+    // shader / layout 使用对象身份对应的数值 ID（不含整段 WGSL 源码），
+    // 这样相同 shader 与 layout 不同时不会误用同一条管线（修复原 key 漏掉 layout 的问题）。
     const cacheKey = JSON.stringify({
-      code: config.shaderCode,
+      shader: this.getShaderId(shaderModule),
+      layout: this.getLayoutId(config.layout),
       vs: config.vertexEntry ?? "vs_main",
       fs: config.fragmentEntry ?? "fs_main",
       buffers: config.vertexBuffers,
@@ -72,8 +100,6 @@ export class PipelineCache {
 
     let pipeline = this.pipelineCache.get(cacheKey);
     if (pipeline) return pipeline;
-
-    const shaderModule = this.getShaderModule(config.shaderCode, config.label);
 
     pipeline = this.device.createRenderPipeline({
       label: config.label ?? "cached render pipeline",

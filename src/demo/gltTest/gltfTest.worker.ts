@@ -178,9 +178,13 @@ async function initGLTFScene(
   // const maxDistance = 20.0; // 最大移动距离 5 米
 
   // 5. 渲染主循环
+  let lastTimeMs: number | null = null;
   function animate(timeMs: number): void {
     if (!gpu || !camera || !controls) return;
     const t = timeMs * 0.001;
+    const dt =
+      lastTimeMs === null ? 0 : (timeMs - lastTimeMs) * 0.001;
+    lastTimeMs = timeMs;
 
     // 模型缓慢左右展示旋转
     // currentModelRoot!.setRotation(0, Math.sin(t * 0.5) * 0.6, 0);
@@ -212,7 +216,7 @@ async function initGLTFScene(
     coolLight.setPosition(cx, cy, cz);
     coolOrb.setPosition(cx, cy, cz);
 
-    controls.update();
+    controls.update(dt);
     renderer.render(activeScene!, camera);
     requestAnimationFrame(animate);
   }

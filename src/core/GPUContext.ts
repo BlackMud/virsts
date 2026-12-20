@@ -1,15 +1,36 @@
 // 定义统一的画布类型：兼容主线程 Canvas 和 Worker 中的 OffscreenCanvas
 export type RenderCanvas = HTMLCanvasElement | OffscreenCanvas;
 
+export type GPUContextErrorInfo =
+  | {
+      kind: "device-lost";
+      label: string;
+      reason: string;
+      message: string;
+    }
+  | {
+      kind: "uncaptured-error";
+      label: string;
+      message: string;
+    };
+
 export class GPUContext {
   public readonly device: GPUDevice;
   public readonly canvas: RenderCanvas;
   public readonly context: GPUCanvasContext; // canvas的上下文，需要激活才能创建颜色纹理空间
   public readonly format: GPUTextureFormat; //颜色纹理格式
+  public readonly label: string;
+  public readonly deviceLost: Promise<GPUDeviceLostInfo>;
 
   private depthTexture!: GPUTexture; // 深度纹理缓冲
   public depthTextureView!: GPUTextureView; // 深度纹理缓冲视图
   public readonly depthFormat: GPUTextureFormat = "depth24plus"; //深度纹理格式
+  private deviceLostInfo: GPUDeviceLostInfo | null = null;
+  private destroying = false;
+  private lastErrorInfo: GPUContextErrorInfo | null = null;
+  private readonly errorListeners = new Set<
+    (error: GPUContextErrorInfo) => void
+  >();
 
   /**
    *
@@ -17,38 +38,129 @@ export class GPUContext {
    * @param canvas - canvas
    * @param context - canvas的上下文
    * @param format - 颜色纹理格式
+   * @param label - 错误日志 / 通知中的上下文标签
    */
   private constructor(
     device: GPUDevice,
     canvas: RenderCanvas,
     context: GPUCanvasContext,
     format: GPUTextureFormat,
+    label = "GPUContext",
   ) {
     this.device = device;
     this.canvas = canvas;
     this.context = context;
     this.format = format;
+    this.label = label;
+    this.deviceLost = device.lost;
+
+    device.addEventListener("uncapturederror", this.handleUncapturedError);
+    void device.lost.then((info) => this.handleDeviceLost(info));
     this.recreateDepthTexture();
+  }
+
+  private handleUncapturedError = (event: Event): void => {
+    const gpuError = (event as GPUUncapturedErrorEvent).error;
+    const message = gpuError?.message ?? "未知 WebGPU 未捕获错误";
+    const error: GPUContextErrorInfo = {
+      kind: "uncaptured-error",
+      label: this.label,
+      message,
+    };
+    this.lastErrorInfo = error;
+    console.error(
+      `[WebGPU uncaptured error] ${this.label}: ${message}`,
+      gpuError,
+    );
+    this.emitError(error);
+  };
+
+  private handleDeviceLost(info: GPUDeviceLostInfo): void {
+    this.deviceLostInfo = info;
+    // 主动 destroy / 外部 device.destroy() 导致的正常 "destroyed" 不当作错误通知
+    if (this.destroying || info.reason === "destroyed") return;
+
+    const error: GPUContextErrorInfo = {
+      kind: "device-lost",
+      label: this.label,
+      reason: String(info.reason),
+      message: info.message,
+    };
+    this.lastErrorInfo = error;
+    console.error(
+      `[WebGPU device lost] ${this.label} (${info.reason}): ${info.message}`,
+    );
+    this.emitError(error);
+    this.notifyHost(error);
+  }
+
+  private emitError(error: GPUContextErrorInfo): void {
+    for (const listener of Array.from(this.errorListeners)) {
+      try {
+        listener(error);
+      } catch (listenerError) {
+        console.error(
+          `[WebGPU] GPUContext error listener threw (${this.label})`,
+          listenerError,
+        );
+      }
+    }
+  }
+
+  /** 在 DedicatedWorker 中把设备丢失事件发给主线程；主线程 / Node 不发送 */
+  private notifyHost(error: GPUContextErrorInfo): void {
+    const workerGlobal = globalThis as typeof globalThis & {
+      DedicatedWorkerGlobalScope?: unknown;
+      postMessage?: (message: unknown) => void;
+    };
+    if (
+      typeof workerGlobal.DedicatedWorkerGlobalScope !== "undefined" &&
+      typeof workerGlobal.postMessage === "function"
+    ) {
+      try {
+        workerGlobal.postMessage({ type: "gpu-error", ...error });
+      } catch (postError) {
+        console.error(
+          `[WebGPU] 无法将 device.lost 通知主线程 (${this.label})`,
+          postError,
+        );
+      }
+    }
+  }
+
+  /** 订阅设备丢失 / 未捕获验证错误；返回取消订阅函数 */
+  onError(listener: (error: GPUContextErrorInfo) => void): () => void {
+    this.errorListeners.add(listener);
+    return () => {
+      this.errorListeners.delete(listener);
+    };
+  }
+
+  get isDeviceLost(): boolean {
+    return this.deviceLostInfo !== null && this.deviceLostInfo.reason !== "destroyed";
+  }
+
+  get lastError(): GPUContextErrorInfo | null {
+    return this.lastErrorInfo;
+  }
+
+  get lostInfo(): GPUDeviceLostInfo | null {
+    return this.deviceLostInfo;
   }
 
   /**
    * 工厂方法：直接传入 HTMLCanvasElement 或 OffscreenCanvas
    */
-  static async create(canvas: RenderCanvas): Promise<GPUContext> {
+  static async create(
+    canvas: RenderCanvas,
+    label = "GPUContext",
+  ): Promise<GPUContext> {
     const adapter = await navigator.gpu?.requestAdapter({
       powerPreference: "high-performance",
     });
     if (!adapter) throw new Error("当前环境不支持 WebGPU");
 
     const device = await adapter.requestDevice();
-
-    // 添加事件监听器，输出所webgpu的错误信息
-    device.addEventListener("uncapturederror", (event) => {
-      console.error(
-        "[WebGPU 验证错误]:",
-        (event as GPUUncapturedErrorEvent).error.message,
-      );
-    });
 
     // HTMLCanvasElement 和 OffscreenCanvas 都支持 getContext("webgpu")
     const context = canvas.getContext("webgpu") as GPUCanvasContext | null;
@@ -64,7 +176,7 @@ export class GPUContext {
       alphaMode: "premultiplied",
     });
 
-    return new GPUContext(device, canvas, context, format);
+    return new GPUContext(device, canvas, context, format, label);
   }
 
   /**
@@ -125,6 +237,7 @@ export class GPUContext {
   }
 
   destroy(): void {
+    this.destroying = true;
     this.depthTexture?.destroy();
     this.device.destroy();
   }

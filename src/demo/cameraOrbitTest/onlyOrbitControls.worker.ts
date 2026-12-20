@@ -165,10 +165,14 @@ async function testOnlyOrbitControls(
   const identityMatrix = mat4.identity();
   const cubeModelMatrix = mat4.translate(mat4.identity(), targetPos);
 
-  function frame(): void {
+  let lastTimeMs: number | null = null;
+  function frame(timeMs: number): void {
     if (!gpu || !camera || !controls) return;
+    const dt =
+      lastTimeMs === null ? 0 : (timeMs - lastTimeMs) * 0.001;
+    lastTimeMs = timeMs;
 
-    controls.update();
+    controls.update(dt);
     camera.updateCameraMatrices();
     const cameraOffset = frameUBO.allocateAndWrite(camera.viewProjectionMatrix);
     frameUBO.upload();

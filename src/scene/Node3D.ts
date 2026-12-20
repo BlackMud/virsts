@@ -62,7 +62,7 @@ export class Node3D {
   private worldDirty: boolean = true;
   public worldMatrixVersion: number = 0;
 
-  // 层级关系
+  // 层级关系。图不变量：child.parent === this ⇔ this.children 包含 child；children 无重复、整棵树无环。
   public parent: Node3D | null = null;
   public readonly children: Node3D[] = [];
 
@@ -90,7 +90,10 @@ export class Node3D {
    * 添加子节点
    */
   add(child: Node3D): this {
-    if (child === this) return this;
+    // 沿 this 的祖先链检查：child 若是 this 自身或祖先，add 会形成环，直接忽略且不修改现有关系
+    for (let ancestor: Node3D | null = this; ancestor; ancestor = ancestor.parent) {
+      if (ancestor === child) return this;
+    }
     if (child.parent) {
       child.parent.remove(child);
     }
@@ -158,7 +161,9 @@ export class Node3D {
    * 静止节点不进行矩阵运算
    */
   updateWorldMatrix(updateParents = false, updateChildren = true): void {
-    if (updateParents && this.parent) {
+    // 若直接父节点是脏的（其祖先也必定脏，脏标记向下传播），即使 updateParents=false 也必须先更新父链；
+    // 否则会拿旧父世界矩阵计算本节点，然后把本节点清成干净，之后父节点再更新时也不会再修它。
+    if (this.parent && (updateParents || this.parent.worldDirty)) {
       this.parent.updateWorldMatrix(true, false);
     }
 
@@ -257,10 +262,16 @@ export class Node3D {
    * 递归销毁整棵子树的所有子孙节点资源（支持共享资源去重）
    */
   dispose(destroyedResources = new Set<unknown>()): void {
-    for (const child of this.children) {
+    // 先脱离父节点，避免外部仍能从 parent.children 找到已销毁的节点
+    if (this.parent) {
+      this.parent.remove(this);
+    }
+    // 子节点 dispose 时会从 this.children 中移除自己，必须用快照迭代，防止漏掉后续兄弟节点
+    const children = this.children.slice();
+    for (const child of children) {
       child.dispose(destroyedResources);
     }
-    this.destroySelf(destroyedResources);
     this.children.length = 0;
+    this.destroySelf(destroyedResources);
   }
 }

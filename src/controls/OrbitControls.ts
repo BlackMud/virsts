@@ -28,10 +28,21 @@ export class OrbitControls {
   public minPitch = -Math.PI * 0.48;
   public maxPitch = Math.PI * 0.48;
   public enableDamping = true;
+  /** 阻尼强度（按 60Hz 参考帧下的每帧插值比例；实际用 1 - exp(-lambda * dt) 保证帧率无关） */
   public dampingFactor = 0.12;
+
+  // 上一次实际写入相机的状态；用于稳态跳过重复的 setPosition/lookAt
+  private hasAppliedCamera = false;
+  private appliedTargetX = 0;
+  private appliedTargetY = 0;
+  private appliedTargetZ = 0;
 
   constructor(camera: PerspectiveCamera) {
     this.camera = camera;
+    // 相机在构造控制器前已经 lookAt(某目标) 时，以该目标为初始球心，避免首帧被拉回原点
+    if (camera.isLookAtActive) {
+      camera.getLookAtTarget(this.target);
+    }
     this.syncFromCamera();
   }
 
@@ -66,6 +77,7 @@ export class OrbitControls {
     this.targetRadius = this.radius;
     this.targetPitch = this.pitch;
     this.targetYaw = this.yaw;
+    this.hasAppliedCamera = false;
   }
 
   /**
@@ -129,27 +141,36 @@ export class OrbitControls {
 
   /**
    * 每帧渲染前调用：应用阻尼插值并更新相机位置与朝向
+   * @param dt - 距上一帧的时间（秒，默认 1/60）；调用方应传实际帧间隔以实现帧率无关阻尼
    */
-  update(): void {
+  update(dt = 1 / 60): void {
+    const safeDt = Number.isFinite(dt)
+      ? Math.min(0.1, Math.max(0, dt))
+      : 1 / 60;
+    const prevYaw = this.yaw;
+    const prevPitch = this.pitch;
+    const prevRadius = this.radius;
+    const prevTx = this.target.at(0) ?? 0;
+    const prevTy = this.target.at(1) ?? 0;
+    const prevTz = this.target.at(2) ?? 0;
+
     if (this.enableDamping) {
-      this.yaw += (this.targetYaw - this.yaw) * this.dampingFactor;
-      this.pitch += (this.targetPitch - this.pitch) * this.dampingFactor;
-      this.radius += (this.targetRadius - this.radius) * this.dampingFactor;
+      const referenceFrameRate = 60;
+      const factor = Math.min(0.999999, Math.max(0, this.dampingFactor));
+      const lambda = -Math.log(1 - factor) * referenceFrameRate;
+      const alpha = 1 - Math.exp(-lambda * safeDt);
+      const settleEpsilon = 1e-6;
+      const damp = (current: number, goal: number): number =>
+        Math.abs(goal - current) <= settleEpsilon
+          ? goal
+          : current + (goal - current) * alpha;
 
-      const tx = this.target.at(0) ?? 0;
-      const ty = this.target.at(1) ?? 0;
-      const tz = this.target.at(2) ?? 0;
-
-      const ptx = this.targetPan.at(0) ?? 0;
-      const pty = this.targetPan.at(1) ?? 0;
-      const ptz = this.targetPan.at(2) ?? 0;
-
-      vec3.set(
-        tx + (ptx - tx) * this.dampingFactor,
-        ty + (pty - ty) * this.dampingFactor,
-        tz + (ptz - tz) * this.dampingFactor,
-        this.target,
-      );
+      this.yaw = damp(this.yaw, this.targetYaw);
+      this.pitch = damp(this.pitch, this.targetPitch);
+      this.radius = damp(this.radius, this.targetRadius);
+      this.target[0] = damp(this.target.at(0) ?? 0, this.targetPan.at(0) ?? 0);
+      this.target[1] = damp(this.target.at(1) ?? 0, this.targetPan.at(1) ?? 0);
+      this.target[2] = damp(this.target.at(2) ?? 0, this.targetPan.at(2) ?? 0);
     } else {
       this.yaw = this.targetYaw;
       this.pitch = this.targetPitch;
@@ -157,17 +178,35 @@ export class OrbitControls {
       vec3.copy(this.targetPan, this.target);
     }
 
-    const cosPitch = Math.cos(this.pitch);
-    const offsetX = Math.sin(this.yaw) * cosPitch * this.radius;
-    const offsetY = Math.sin(this.pitch) * this.radius;
-    const offsetZ = Math.cos(this.yaw) * cosPitch * this.radius;
-
     const finalTx = this.target.at(0) ?? 0;
     const finalTy = this.target.at(1) ?? 0;
     const finalTz = this.target.at(2) ?? 0;
+    const stateChanged =
+      this.yaw !== prevYaw ||
+      this.pitch !== prevPitch ||
+      this.radius !== prevRadius ||
+      finalTx !== prevTx ||
+      finalTy !== prevTy ||
+      finalTz !== prevTz;
+    const targetChanged =
+      finalTx !== this.appliedTargetX ||
+      finalTy !== this.appliedTargetY ||
+      finalTz !== this.appliedTargetZ;
 
-    this.camera
-      .setPosition(finalTx + offsetX, finalTy + offsetY, finalTz + offsetZ)
-      .lookAt(finalTx, finalTy, finalTz);
+    // 输入已收敛且相机已写入相同状态时，不再无条件 setPosition/lookAt 标脏相机
+    if (!this.hasAppliedCamera || stateChanged || targetChanged) {
+      const cosPitch = Math.cos(this.pitch);
+      const offsetX = Math.sin(this.yaw) * cosPitch * this.radius;
+      const offsetY = Math.sin(this.pitch) * this.radius;
+      const offsetZ = Math.cos(this.yaw) * cosPitch * this.radius;
+
+      this.camera
+        .setPosition(finalTx + offsetX, finalTy + offsetY, finalTz + offsetZ)
+        .lookAt(finalTx, finalTy, finalTz);
+      this.hasAppliedCamera = true;
+      this.appliedTargetX = finalTx;
+      this.appliedTargetY = finalTy;
+      this.appliedTargetZ = finalTz;
+    }
   }
 }

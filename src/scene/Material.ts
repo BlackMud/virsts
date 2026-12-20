@@ -5,24 +5,80 @@ import lamberShaderCode from "../shaders/lamber.wgsl?raw";
 import phongShaderCode from "../shaders/phong.wgsl?raw";
 import pbrShaderCode from "../shaders/pbr.wgsl?raw";
 
+interface SharedMaterialFallbackPack {
+  device: GPUDevice;
+  white: Texture2D;
+  flatNormal: Texture2D;
+  refCount: number;
+}
+
+// 兜底纹理按 device 共享：只创建一份 1x1 白 + 平坦法线，材质仅持有引用并计数；
+// 最后一个引用释放时才销毁，避免每个材质各建 GPU 纹理，也避免单个材质误销毁共享纹理。
+const sharedFallbackPacks = new WeakMap<
+  GPUDevice,
+  SharedMaterialFallbackPack
+>();
+
+function acquireSharedFallbackPack(
+  device: GPUDevice,
+): SharedMaterialFallbackPack {
+  let pack = sharedFallbackPacks.get(device);
+  if (!pack) {
+    pack = {
+      device,
+      white: Texture2D.createSolidColor(
+        device,
+        [255, 255, 255, 255],
+        "Shared material white fallback",
+      ),
+      flatNormal: Texture2D.createSolidColor(
+        device,
+        [128, 128, 255, 255],
+        "Shared material flat normal fallback",
+      ),
+      refCount: 0,
+    };
+    sharedFallbackPacks.set(device, pack);
+  }
+  pack.refCount++;
+  return pack;
+}
+
+function releaseSharedFallbackPack(pack: SharedMaterialFallbackPack): void {
+  if (pack.refCount <= 0) return;
+  pack.refCount--;
+  if (pack.refCount === 0) {
+    pack.white.destroy();
+    pack.flatNormal.destroy();
+    sharedFallbackPacks.delete(pack.device);
+  }
+}
+
 //  @group(1) ：【材质资源频段】— 仅在切换不同材质实例时重新绑定（支持状态去重）
 // │  ▶ 标准材质布局 (Basic / Lambert / Phong):
-// │    • @binding(0) UniformBuffer (16B 或 32B): baseColor + specularParams
+// │    • @binding(0) UniformBuffer (32B 或 48B): baseColor + specularParams + alphaParams
 // │    • @binding(1) GPUSampler: 双线性/Mipmap 纹理采样器 (全局缓存池复用)
 // │    • @binding(2) GPUTextureView: baseMap 基础色贴图 (无贴图时用 1×1 纯白兜底)
 // │  ▶ 物理渲染材质布局 (PBRMaterial):
-// │    • @binding(0) UniformBuffer (48B): baseColor + pbrFactors + emissiveFactor
-// │    • @binding(1) GPUSampler: 纹理采样器
+// │    • @binding(0) UniformBuffer (64B): baseColor + pbrFactors + emissiveFactor + alphaParams
+// │    • @binding(1) GPUSampler: baseMap 自身采样器
 // │    • @binding(2) GPUTextureView: baseMap (基础反照率贴图)
 // │    • @binding(3) GPUTextureView: metallicRoughnessMap (G:粗糙度, B:金属度)
 // │    • @binding(4) GPUTextureView: normalMap (默认 1×1 平坦法线 128,128,255)
 // │    • @binding(5) GPUTextureView: emissiveMap (自发光贴图)
+// │    • @binding(6) GPUTextureView: occlusionMap (R: 环境遮蔽)
+// │    • @binding(7) GPUSampler: metallicRoughnessMap 自身采样器
+// │    • @binding(8) GPUSampler: normalMap 自身采样器
+// │    • @binding(9) GPUSampler: emissiveMap 自身采样器
+// │    • @binding(10) GPUSampler: occlusionMap 自身采样器
 
 export interface BaseMaterialOptions {
   /** 材质的基础色 */
   color?: [number, number, number, number];
   /** 材质的贴图 */
   map?: Texture2D | null;
+  /** Alpha 测试阈值：> 0 时片元 alpha < 阈值则 discard（glTF alphaMode=MASK）；0 表示关闭 */
+  alphaCutoff?: number;
   /** 裁剪模式 */
   cullMode?: GPUCullMode;
   /** 开启混合透明 */
@@ -43,8 +99,9 @@ export abstract class Material {
   public transparent = false;
 
   public color: [number, number, number, number];
+  private _alphaCutoff = 0;
   protected map: Texture2D | null;
-  private ownedFallbackTex: Texture2D | null = null;
+  private fallbackPack: SharedMaterialFallbackPack | null = null;
 
   protected uniformBuffer: UniformBuffer | null = null;
   private bindGroup: GPUBindGroup | null = null;
@@ -64,6 +121,10 @@ export abstract class Material {
   constructor(options: BaseMaterialOptions = {}) {
     this.color = options.color ? [...options.color] : [1, 1, 1, 1];
     this.map = options.map ?? null;
+    this._alphaCutoff = Math.min(
+      1,
+      Math.max(0, Number.isFinite(options.alphaCutoff ?? 0) ? (options.alphaCutoff ?? 0) : 0),
+    );
 
     if (options.cullMode !== undefined) {
       this.cullMode = options.cullMode;
@@ -88,6 +149,17 @@ export abstract class Material {
     return this;
   }
 
+  /** Alpha 测试阈值；直接赋值会自动标脏 UBO */
+  public get alphaCutoff(): number {
+    return this._alphaCutoff;
+  }
+  public set alphaCutoff(value: number) {
+    const v = Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+    if (v === this._alphaCutoff) return;
+    this._alphaCutoff = v;
+    this.markUniformDirty();
+  }
+
   /**
    * 设置纹理贴图
    * @param texture - 传入的贴图
@@ -110,15 +182,25 @@ export abstract class Material {
   }
 
   /**
+   * 获取当前 device 的共享兜底纹理包；每个材质只登记一次引用，destroy() 时释放。
+   */
+  protected acquireFallbackPack(device: GPUDevice): SharedMaterialFallbackPack {
+    if (!this.fallbackPack) {
+      this.fallbackPack = acquireSharedFallbackPack(device);
+    }
+    return this.fallbackPack;
+  }
+
+  /**
    * 子类只需实现：返回自己的 WGSL 着色器源码
    */
   abstract getShaderCode(): string;
 
   /**
-   * 子类可选重写：返回该材质 UniformBuffer 需要的 float 数量（默认 4 个 float = 16 字节，仅存 baseColor）
+   * 子类可选重写：返回该材质 UniformBuffer 需要的 float 数量（默认 8 个 float = 32 字节：baseColor + alphaParams）
    */
   protected getUniformFloatCount(): number {
-    return 4;
+    return 8;
   }
 
   /**
@@ -165,6 +247,10 @@ export abstract class Material {
     if (this.uniformDirty) {
       this.uniformBuffer.set(this.color, 0);
       this.writeExtraUniforms(this.uniformBuffer);
+      this.uniformBuffer.set(
+        [this.alphaCutoff, 0, 0, 0],
+        this.getUniformFloatCount() - 4,
+      );
       this.uniformBuffer.upload();
       this.uniformDirty = false;
     }
@@ -172,10 +258,7 @@ export abstract class Material {
     if (this.bindGroupDirty || !this.bindGroup) {
       let activeTex = this.map;
       if (!activeTex) {
-        if (!this.ownedFallbackTex) {
-          this.ownedFallbackTex = Texture2D.createSolidColor(device);
-        }
-        activeTex = this.ownedFallbackTex;
+        activeTex = this.acquireFallbackPack(device).white;
       }
 
       this.bindGroup = device.createBindGroup({
@@ -196,10 +279,12 @@ export abstract class Material {
 
   destroy(): void {
     this.uniformBuffer?.destroy();
-    this.ownedFallbackTex?.destroy();
     this.uniformBuffer = null;
-    this.ownedFallbackTex = null;
     this.bindGroup = null;
+    if (this.fallbackPack) {
+      releaseSharedFallbackPack(this.fallbackPack);
+      this.fallbackPack = null;
+    }
     // 销毁后重新 getBindGroup 时，需要重新上传 UBO 并创建绑定组
     this.uniformDirty = true;
     this.bindGroupDirty = true;
@@ -266,7 +351,7 @@ export class PhongMaterial extends Material {
     return PhongMaterial.shaderCode;
   }
   protected override getUniformFloatCount(): number {
-    return 8; // 4 floats baseColor + 4 floats specularParams
+    return 12; // 4 baseColor + 4 specularParams + 4 alphaParams
   }
   protected override writeExtraUniforms(ubo: UniformBuffer): void {
     ubo.set([this.shininess, this.specularStrength, 0, 0], 4);
@@ -361,8 +446,6 @@ export class PBRMaterial extends Material {
   private _emissiveMap: Texture2D | null;
   private _occlusionMap: Texture2D | null;
 
-  private fallbackWhiteTex: Texture2D | null = null;
-  private fallbackFlatNormalTex: Texture2D | null = null;
   private pbrBindGroup: GPUBindGroup | null = null;
 
   private static pbrLayoutCache = new WeakMap<GPUDevice, GPUBindGroupLayout>();
@@ -522,7 +605,7 @@ export class PBRMaterial extends Material {
   }
 
   protected override getUniformFloatCount(): number {
-    return 12; // baseColor(4) + pbrFactors(4) + emissiveFactor(4)
+    return 16; // baseColor(4) + pbrFactors(4) + emissiveFactor(4) + alphaParams(4)
   }
 
   protected override writeExtraUniforms(ubo: UniformBuffer): void {
@@ -553,6 +636,10 @@ export class PBRMaterial extends Material {
           { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // normalMap
           { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // emissiveMap
           { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: {} }, // occlusionMap
+          { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: {} }, // metallicRoughnessMap sampler
+          { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: {} }, // normalMap sampler
+          { binding: 9, visibility: GPUShaderStage.FRAGMENT, sampler: {} }, // emissiveMap sampler
+          { binding: 10, visibility: GPUShaderStage.FRAGMENT, sampler: {} }, // occlusionMap sampler
         ],
       });
       PBRMaterial.pbrLayoutCache.set(device, layout);
@@ -575,30 +662,30 @@ export class PBRMaterial extends Material {
     if (this.uniformDirty) {
       this.uniformBuffer.set(this.color, 0);
       this.writeExtraUniforms(this.uniformBuffer);
+      this.uniformBuffer.set(
+        [this.alphaCutoff, 0, 0, 0],
+        this.getUniformFloatCount() - 4,
+      );
       this.uniformBuffer.upload();
       this.uniformDirty = false;
     }
 
     if (this.bindGroupDirty || !this.pbrBindGroup) {
-      if (!this.fallbackWhiteTex) {
-        this.fallbackWhiteTex = Texture2D.createSolidColor(
-          device,
-          [255, 255, 255, 255],
-        );
-      }
-      if (!this.fallbackFlatNormalTex) {
-        // 切线空间平坦法线 (0, 0, 1) -> RGBA (128, 128, 255, 255)
-        this.fallbackFlatNormalTex = Texture2D.createSolidColor(
-          device,
-          [128, 128, 255, 255],
-        );
-      }
+      const needsFallback =
+        !this.map ||
+        !this.metallicRoughnessMap ||
+        !this.normalMap ||
+        !this.emissiveMap ||
+        !this.occlusionMap;
+      const fallback = needsFallback
+        ? this.acquireFallbackPack(device)
+        : null;
 
-      const activeBase = this.map ?? this.fallbackWhiteTex;
-      const activeMR = this.metallicRoughnessMap ?? this.fallbackWhiteTex;
-      const activeNormal = this.normalMap ?? this.fallbackFlatNormalTex;
-      const activeEmissive = this.emissiveMap ?? this.fallbackWhiteTex;
-      const activeOcclusion = this.occlusionMap ?? this.fallbackWhiteTex;
+      const activeBase = this.map ?? fallback!.white;
+      const activeMR = this.metallicRoughnessMap ?? fallback!.white;
+      const activeNormal = this.normalMap ?? fallback!.flatNormal;
+      const activeEmissive = this.emissiveMap ?? fallback!.white;
+      const activeOcclusion = this.occlusionMap ?? fallback!.white;
 
       this.pbrBindGroup = device.createBindGroup({
         label: "PBRMaterial bindGroup",
@@ -611,6 +698,10 @@ export class PBRMaterial extends Material {
           { binding: 4, resource: activeNormal.view },
           { binding: 5, resource: activeEmissive.view },
           { binding: 6, resource: activeOcclusion.view },
+          { binding: 7, resource: activeMR.sampler },
+          { binding: 8, resource: activeNormal.sampler },
+          { binding: 9, resource: activeEmissive.sampler },
+          { binding: 10, resource: activeOcclusion.sampler },
         ],
       });
 
@@ -622,10 +713,6 @@ export class PBRMaterial extends Material {
 
   override destroy(): void {
     super.destroy();
-    this.fallbackWhiteTex?.destroy();
-    this.fallbackFlatNormalTex?.destroy();
-    this.fallbackWhiteTex = null;
-    this.fallbackFlatNormalTex = null;
     this.pbrBindGroup = null;
   }
 }

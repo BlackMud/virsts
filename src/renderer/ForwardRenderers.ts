@@ -6,8 +6,40 @@ import { Node3D } from "../scene/Node3D";
 import { PerspectiveCamera } from "../scene/Camera";
 import { DirectionalLight, PointLight, SpotLight } from "../scene/Light";
 import { Skybox } from "../scene/Skybox";
+import type { Geometry } from "../scene/Geometry";
+import type { Material } from "../scene/Material";
 import { SceneBatcher, type RenderBatch } from "./SceneBatcher";
 import { ShadowMapManager } from "./ShadowMapManager";
+
+interface GeometryPipelineVariant {
+  vertexBuffers: GPUVertexBufferLayout[];
+  pipeline: GPURenderPipeline;
+}
+
+interface MaterialPipelineEntry {
+  shaderCode: string;
+  cullMode: GPUCullMode;
+  depthWriteEnabled: boolean;
+  depthCompare: GPUCompareFunction;
+  transparent: boolean;
+  pipelineLayout: GPUPipelineLayout;
+  colorFormat: GPUTextureFormat;
+  depthFormat: GPUTextureFormat;
+  geometryPipelines: WeakMap<Geometry, GeometryPipelineVariant>;
+}
+
+const TRANSPARENT_BLEND_STATE: GPUBlendState = {
+  color: {
+    srcFactor: "src-alpha",
+    dstFactor: "one-minus-src-alpha",
+    operation: "add",
+  },
+  alpha: {
+    srcFactor: "one",
+    dstFactor: "one-minus-src-alpha",
+    operation: "add",
+  },
+};
 
 export class ForwardRenderer {
   private readonly gpu: GPUContext;
@@ -45,9 +77,22 @@ export class ForwardRenderer {
   private readonly fallbackEnvSampler: GPUSampler;
   private lastEnvViewRef: GPUTextureView | null = null;
 
+  // M11 静态阴影缓存：记录上次实际生成阴影深度图时的输入
+  private shadowCacheValid = false;
+  private lastShadowSettingsRevision = -1;
+  private readonly lastShadowDirection = new Float32Array(3);
+  private readonly lastShadowTarget = new Float32Array(3);
+
   private readonly pipelineLayoutCache = new WeakMap<
     GPUBindGroupLayout,
     GPUPipelineLayout
+  >();
+
+  // 材质 + 几何体维度的稳定管线缓存：状态不变时直接复用 GPURenderPipeline，
+  // 不再每帧每个 batch 重新构造包含整段 WGSL 的 PipelineConfig / 缓存键。
+  private readonly materialPipelineCache = new WeakMap<
+    Material,
+    MaterialPipelineEntry
   >();
 
   constructor(gpu: GPUContext) {
@@ -187,15 +232,67 @@ export class ForwardRenderer {
   render(scene: Node3D, camera: PerspectiveCamera): void {
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
-    // 阴影已关闭时不再更新阴影相机与上传 lightViewProj
+
+    // 1. 收集并上传合批物体变换矩阵（提前以同时得到阴影包围盒与 caster 签名）
+    const {
+      opaqueBatches,
+      transparentBatches,
+      shadowBatches,
+      shadowBounds,
+      shadowCastersChanged,
+    } = this.batcher.prepareBatches(
+      scene,
+      camera.viewProjectionMatrix,
+      this.shadowManager.enabled,
+      camera.viewMatrix,
+    );
+
+    // M10/M11: 仅当影响阴影图的内容变化时更新时间相机/UBO并录制阴影 Pass
+    let needsShadowRender = false;
     if (this.shadowManager.enabled) {
-      this.shadowManager.update(this.directionalLight);
+      const direction = this.directionalLight.direction;
+      const dirX = direction.at(0) ?? 0.5;
+      const dirY = direction.at(1) ?? 1.0;
+      const dirZ = direction.at(2) ?? 0.6;
+      const target = this.shadowManager.target;
+      const targetX = target.at(0) ?? 0;
+      const targetY = target.at(1) ?? 0;
+      const targetZ = target.at(2) ?? 0;
+      const cacheInvalid =
+        !this.shadowCacheValid ||
+        this.lastShadowSettingsRevision !==
+          this.shadowManager.settingsRevision ||
+        this.lastShadowDirection[0] !== dirX ||
+        this.lastShadowDirection[1] !== dirY ||
+        this.lastShadowDirection[2] !== dirZ ||
+        this.lastShadowTarget[0] !== targetX ||
+        this.lastShadowTarget[1] !== targetY ||
+        this.lastShadowTarget[2] !== targetZ ||
+        shadowCastersChanged;
+      if (cacheInvalid) {
+        this.shadowManager.update(this.directionalLight, shadowBounds);
+        needsShadowRender = true;
+        this.shadowCacheValid = true;
+        this.lastShadowSettingsRevision =
+          this.shadowManager.settingsRevision;
+        this.lastShadowDirection[0] = dirX;
+        this.lastShadowDirection[1] = dirY;
+        this.lastShadowDirection[2] = dirZ;
+        // 自动拟合会把 target 更新为 texel snap 后的中心，记录更新后的值
+        const updatedTarget = this.shadowManager.target;
+        this.lastShadowTarget[0] = updatedTarget.at(0) ?? 0;
+        this.lastShadowTarget[1] = updatedTarget.at(1) ?? 0;
+        this.lastShadowTarget[2] = updatedTarget.at(2) ?? 0;
+      }
+    } else {
+      // 关闭期间不维护阴影图有效性；重新开启后的第一帧必定重绘
+      this.shadowCacheValid = false;
     }
 
-    // 1. 上传动态点光源与聚光灯数组
+    // 2. 上传动态点光源与聚光灯数组
     this.uploadLights();
 
-    // 2. 更新主通道全局 Frame UBO (48 floats)
+    // 3. 更新主通道全局 Frame UBO (48 floats)
     this.frameUBO.set(camera.viewProjectionMatrix, 0);
     this.frameUBO.set(this.shadowManager.camera.viewProjectionMatrix, 16);
     this.frameUBO.set(
@@ -226,29 +323,29 @@ export class ForwardRenderer {
       40,
     );
     // x = 聚光灯数量，y = 阴影开关（1 开启 / 0 关闭）。
+    // z = 1 / mapSize（PCF texelSize），w = 已按光源 far-near 归一化的阴影深度 bias。
     // 着色器据此在关闭阴影时直接返回无阴影，避免主通道仍采样上一帧遗留的阴影贴图。
     this.frameUBO.set(
-      [this.spotLights.length, this.shadowManager.enabled ? 1 : 0, 0, 0],
+      [
+        this.spotLights.length,
+        this.shadowManager.enabled ? 1 : 0,
+        this.shadowManager.texelSize,
+        this.shadowManager.depthBias,
+      ],
       44,
     );
     this.frameUBO.upload();
 
-    // 3. 收集并上传合批物体变换矩阵
-    const { opaqueBatches, transparentBatches, shadowBatches } =
-      this.batcher.prepareBatches(
-        scene,
-        camera.viewProjectionMatrix,
-        this.shadowManager.enabled,
-      );
-
     const encoder = this.device.createCommandEncoder();
 
-    // Pass 1: 阴影深度通道
-    this.shadowManager.renderPass(
-      encoder,
-      this.batcher.modelStorage,
-      shadowBatches,
-    );
+    // Pass 1: 阴影深度通道（仅缓存失效时录制；否则直接复用现有深度图）
+    if (needsShadowRender) {
+      this.shadowManager.renderPass(
+        encoder,
+        this.batcher.modelStorage,
+        shadowBatches,
+      );
+    }
 
     // Pass 2: 主渲染通道
     const pass = encoder.beginRenderPass({
@@ -284,6 +381,10 @@ export class ForwardRenderer {
         this.gpu.format,
         this.gpu.depthFormat,
       );
+      // Skybox 使用了自己的 @group(0) 绑定；后续透明批次仍需帧全局绑定组
+      if (this.frameBindGroup) {
+        pass.setBindGroup(0, this.frameBindGroup);
+      }
     }
 
     this.drawBatchList(pass, transparentBatches);
@@ -420,33 +521,53 @@ export class ForwardRenderer {
       const { geometry, material, firstInstance, instanceCount } = batch;
       const matLayout = material.getBindGroupLayout(this.device);
       const pipelineLayout = this.getOrCreatePipelineLayout(matLayout);
+      const shaderCode = material.getShaderCode();
+      const vertexBuffers = geometry.getVertexBufferLayouts();
 
-      const pipeline = this.pipelineCache.getRenderPipeline({
-        label: material.name || "ForwardPipeline",
-        layout: pipelineLayout,
-        shaderCode: material.getShaderCode(),
-        vertexBuffers: geometry.getVertexBufferLayouts(),
-        colorFormat: this.gpu.format,
-        depthFormat: this.gpu.depthFormat,
-        cullMode: material.cullMode,
-        depthWriteEnabled: material.depthWriteEnabled,
-        depthCompare: material.depthCompare,
-        blend: material.transparent
-          ? {
-              color: {
-                srcFactor: "src-alpha",
-                dstFactor: "one-minus-src-alpha",
-                operation: "add",
-              },
+      let materialEntry = this.materialPipelineCache.get(material);
+      if (
+        !materialEntry ||
+        materialEntry.shaderCode !== shaderCode ||
+        materialEntry.cullMode !== material.cullMode ||
+        materialEntry.depthWriteEnabled !== material.depthWriteEnabled ||
+        materialEntry.depthCompare !== material.depthCompare ||
+        materialEntry.transparent !== material.transparent ||
+        materialEntry.pipelineLayout !== pipelineLayout ||
+        materialEntry.colorFormat !== this.gpu.format ||
+        materialEntry.depthFormat !== this.gpu.depthFormat
+      ) {
+        materialEntry = {
+          shaderCode,
+          cullMode: material.cullMode,
+          depthWriteEnabled: material.depthWriteEnabled,
+          depthCompare: material.depthCompare,
+          transparent: material.transparent,
+          pipelineLayout,
+          colorFormat: this.gpu.format,
+          depthFormat: this.gpu.depthFormat,
+          geometryPipelines: new WeakMap<Geometry, GeometryPipelineVariant>(),
+        };
+        this.materialPipelineCache.set(material, materialEntry);
+      }
 
-              alpha: {
-                srcFactor: "one",
-                dstFactor: "one-minus-src-alpha",
-                operation: "add",
-              },
-            }
-          : undefined,
-      });
+      let geometryEntry = materialEntry.geometryPipelines.get(geometry);
+      if (!geometryEntry || geometryEntry.vertexBuffers !== vertexBuffers) {
+        const pipeline = this.pipelineCache.getRenderPipeline({
+          label: material.name || "ForwardPipeline",
+          layout: pipelineLayout,
+          shaderCode,
+          vertexBuffers,
+          colorFormat: this.gpu.format,
+          depthFormat: this.gpu.depthFormat,
+          cullMode: material.cullMode,
+          depthWriteEnabled: material.depthWriteEnabled,
+          depthCompare: material.depthCompare,
+          blend: material.transparent ? TRANSPARENT_BLEND_STATE : undefined,
+        });
+        geometryEntry = { vertexBuffers, pipeline };
+        materialEntry.geometryPipelines.set(geometry, geometryEntry);
+      }
+      const pipeline = geometryEntry.pipeline;
       if (pipeline !== lastPipeline) {
         pass.setPipeline(pipeline);
         lastPipeline = pipeline;
@@ -468,5 +589,6 @@ export class ForwardRenderer {
     this.batcher.destroy();
     this.shadowManager.destroy();
     this.skybox?.destroy();
+    this.fallbackEnvTexture.destroy();
   }
 }

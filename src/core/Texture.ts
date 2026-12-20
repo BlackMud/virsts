@@ -1,7 +1,7 @@
 /**
  * 纹理选项接口
  * @param label - 可选：纹理标签
- * @param format - 可选：纹理格式，默认 "rgba8unorm"
+ * @param format - 可选：纹理格式，默认 "rgba8unorm"（线性数据）。颜色贴图（baseColor / emissive）请传 "rgba8unorm-srgb"，由 GPU 采样时自动解码为线性
  * @param generateMipmaps - 可选：是否生成 Mipmap，默认 true
  * @param flipY - 可选：是否翻转 Y 轴，默认 false
  * @param sampler - 可选：自定义采样器描述符  
@@ -84,6 +84,7 @@ export class Texture2D {
   ): Texture2D {
     const width = source.width;
     const height = source.height;
+    // 颜色贴图应使用 "rgba8unorm-srgb"（采样自动 sRGB→线性）；法线 / MR / occlusion 等数据贴图保持 rgba8unorm
     const format = options.format ?? "rgba8unorm";
     const generateMipmaps = options.generateMipmaps ?? true;
     const mipLevelCount = generateMipmaps

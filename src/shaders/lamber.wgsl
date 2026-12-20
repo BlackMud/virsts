@@ -6,7 +6,7 @@ struct FrameUniforms {
     cameraPosAndLightCount: vec4<f32>, //相机位置和点光源数量 4
     dirLightDirAndIntensity: vec4<f32>, //平行光向量和强度 4
     dirLightColorAndAmbient: vec4<f32>, //平行光颜色和环境光亮度 4
-    spotLightCountAndFlags: vec4<f32>, // x = 聚光灯数量, y = 阴影开关 (1 开启 / 0 关闭), zw 保留
+    spotLightCountAndFlags: vec4<f32>, // x = 聚光灯数量, y = 阴影开关 (1 开启 / 0 关闭), z = 1 / mapSize, w = 阴影深度 bias
 }
 
 // 点光源
@@ -31,6 +31,7 @@ struct ObjectMatrices {
 
 struct MaterialUniforms {
     baseColor: vec4<f32>,
+    alphaParams: vec4<f32>, // x = alphaCutoff（>0 启用 alpha test）
 }
 
 @group(0) @binding(0)
@@ -105,9 +106,11 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
 
     let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5); // 计算阴影深度贴图的uv
 
-    let bias = max(0.004 * (1.0 - dot(N, L)), 0.0008);
+    // z = 1 / mapSize（随阴影贴图尺寸变化），w = 按光源深度范围归一化的 bias（随自动拟合 near/far 变化）
+    let texelSize = frame.spotLightCountAndFlags.z;
+    let biasScale = frame.spotLightCountAndFlags.w;
+    let bias = max(biasScale * (1.0 - dot(N, L)), biasScale * 0.2);
     let currentDepth = ndc.z - bias;
-    let texelSize = 1.0 / 2048.0;
 
     var visibility = 0.0;
     for(var y = -1; y <= 1; y = y + 1) {
@@ -123,14 +126,33 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
     }
     let shadow = visibility / 9.0;
     let outOfBounds = shadowUV.x < 0.0 || shadowUV.x > 1.0 || shadowUV.y < 0.0 || shadowUV.y > 1.0
-        || ndc.z > 1.0;
+        || ndc.z < 0.0 || ndc.z > 1.0;
     return select(shadow, 1.0, outOfBounds);
+}
+
+// 本文件自包含的 ACES Filmic 色调映射
+fn wpAcesFilmic(color: vec3<f32>) -> vec3<f32> {
+    let x = max(color, vec3<f32>(0.0));
+    let mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    return clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// 本文件自包含的显示变换：线性 → sRGB OETF
+fn wpLinearToSrgb(color: vec3<f32>) -> vec3<f32> {
+    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let low = c * 12.92;
+    let high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    let useLow = c <= vec3<f32>(0.0031308);
+    return select(high, low, useLow);
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let texColor = textureSample(baseMap, baseSampler, in.uv); //获取贴图颜色
     let albedo = texColor * mat.baseColor * in.instanceColor; //计算材质的基础底色
+    if (mat.alphaParams.x > 0.0 && albedo.a < mat.alphaParams.x) {
+        discard;
+    }
 
     //归一化法线向量
     let N = normalize(in.worldNormal);
@@ -178,5 +200,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    return vec4<f32>(totalLight, albedo.a);
+    // 线性 HDR 光照 → ACES Filmic → sRGB OETF
+    return vec4<f32>(wpLinearToSrgb(wpAcesFilmic(totalLight)), albedo.a);
 }

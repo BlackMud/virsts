@@ -14,6 +14,12 @@ export class Skybox {
   private readonly bindGroup: GPUBindGroup;
   private readonly pipelineLayout: GPUPipelineLayout;
 
+  // Skybox 管线只随 PipelineCache / 颜色格式 / 深度格式变化，缓存后无需每帧重新查管线缓存
+  private cachedPipeline: GPURenderPipeline | null = null;
+  private cachedPipelineCache: PipelineCache | null = null;
+  private cachedColorFormat: GPUTextureFormat | null = null;
+  private cachedDepthFormat: GPUTextureFormat | null = null;
+
   private readonly viewNoTrans = mat4.create();
   private readonly vpNoTrans = mat4.create();
   private readonly invVpNoTrans = mat4.create();
@@ -74,41 +80,45 @@ export class Skybox {
     device: GPUDevice,
     urls: [string, string, string, string, string, string],
   ): Promise<Skybox> {
-    const bitmaps = await Promise.all(
-      urls.map(async (url) => {
+    const bitmaps: ImageBitmap[] = [];
+    try {
+      // 逐张加载以便任意一张失败时能关闭此前已创建的 bitmap；任何一张 4xx/5xx 都立即报错
+      for (const url of urls) {
         const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`天空盒图片加载失败 (${res.status}): ${url}`);
+        }
         const blob = await res.blob();
-        return createImageBitmap(blob);
-      }),
-    );
-
-    const first = bitmaps.at(0);
-    if (!first) throw new Error("天空盒图片加载失败");
-    const size = first.width;
-
-    const texture = device.createTexture({
-      label: "Skybox CubeMap Texture",
-      size: [size, size, 6],
-      format: "rgba8unorm",
-      usage:
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-
-    for (let layer = 0; layer < 6; layer++) {
-      const bmp = bitmaps.at(layer);
-      if (bmp) {
-        device.queue.copyExternalImageToTexture(
-          { source: bmp },
-          { texture, origin: [0, 0, layer] },
-          [size, size],
-        );
-        bmp.close();
+        bitmaps.push(await createImageBitmap(blob));
       }
-    }
 
-    return new Skybox(device, texture);
+      const size = bitmaps[0].width;
+      const texture = device.createTexture({
+        label: "Skybox CubeMap Texture",
+        size: [size, size, 6],
+        format: "rgba8unorm-srgb",
+        usage:
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_DST |
+          GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+
+      try {
+        for (let layer = 0; layer < 6; layer++) {
+          device.queue.copyExternalImageToTexture(
+            { source: bitmaps[layer] },
+            { texture, origin: [0, 0, layer] },
+            [size, size],
+          );
+        }
+        return new Skybox(device, texture);
+      } catch (error) {
+        texture.destroy();
+        throw error;
+      }
+    } finally {
+      for (const bmp of bitmaps) bmp.close();
+    }
   }
 
   /**
@@ -120,7 +130,7 @@ export class Skybox {
       label: "Procedural Skybox CubeMap",
       size: [size, size, 6],
       mipLevelCount,
-      format: "rgba8unorm",
+      format: "rgba8unorm-srgb",
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
 
@@ -216,16 +226,28 @@ export class Skybox {
     this.ubo.set(this.invVpNoTrans, 0);
     this.ubo.upload();
 
-    const pipeline = pipelineCache.getRenderPipeline({
-      label: "SkyboxPipeline",
-      layout: this.pipelineLayout,
-      shaderCode: skyboxShaderCode,
-      colorFormat,
-      depthFormat,
-      cullMode: "none",
-      depthWriteEnabled: false,
-      depthCompare: "less-equal",
-    });
+    let pipeline = this.cachedPipeline;
+    if (
+      !pipeline ||
+      this.cachedPipelineCache !== pipelineCache ||
+      this.cachedColorFormat !== colorFormat ||
+      this.cachedDepthFormat !== depthFormat
+    ) {
+      pipeline = pipelineCache.getRenderPipeline({
+        label: "SkyboxPipeline",
+        layout: this.pipelineLayout,
+        shaderCode: skyboxShaderCode,
+        colorFormat,
+        depthFormat,
+        cullMode: "none",
+        depthWriteEnabled: false,
+        depthCompare: "less-equal",
+      });
+      this.cachedPipeline = pipeline;
+      this.cachedPipelineCache = pipelineCache;
+      this.cachedColorFormat = colorFormat;
+      this.cachedDepthFormat = depthFormat;
+    }
 
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.bindGroup);

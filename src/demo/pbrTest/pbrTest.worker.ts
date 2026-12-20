@@ -197,13 +197,17 @@ async function initPBRDemo(
   }
 
   // 4. 渲染主循环：中间的头盔缓慢旋转，相机由 OrbitControls 阻尼驱动
+  let lastTimeMs: number | null = null;
   function animate(timeMs: number): void {
     if (!gpu || !camera || !controls || !activeScene) return;
     const t = timeMs * 0.001;
+    const dt =
+      lastTimeMs === null ? 0 : (timeMs - lastTimeMs) * 0.001;
+    lastTimeMs = timeMs;
 
     currentModelRoot?.setRotation(0, t * 0.35, 0);
 
-    controls.update();
+    controls.update(dt);
     renderer.render(activeScene, camera);
     requestAnimationFrame(animate);
   }

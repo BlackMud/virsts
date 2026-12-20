@@ -41,6 +41,8 @@
 
 `src/shaders/` 里的 `.wgsl` 是**共享着色器文本资源**，通过 Vite `?raw` 导入，不是 TS 模块；允许第 2 层材质与第 3 层 Pass 读取，但不要在这些 WGSL 中依赖 JS 层类型。
 
+> **WGSL 组织约定（用户要求）**：每种材质保持一个独立的 `.wgsl` 文件；即使变量、结构体或函数完全相同，也必须重复写入各自文件，不抽公共 WGSL chunk、不做 TS 字符串拼接（`ShaderPreprocessor` 仍不属于构建流程）。修改共享数学/结构时必须同步多个材质 shader。
+
 ---
 
 ## 2. 允许的依赖方向
@@ -212,6 +214,20 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | H7 `visible` 层级继承 | scene（`Node3D.traverseVisible`）+ renderer 消费 | 可见性语义在场景层；`SceneBatcher` 只决定如何收集批次，不向节点写入渲染状态 |
 | M1 glTF `node.matrix` 旋转分解 | loader（`GLTFLoader.applyNodeMatrix`） | 仅资产解析层内部把矩阵转成 `Node3D` 的 TRS；未引入对 renderer / core 的反向依赖，未改变节点 / 材质抽象契约 |
 | M2 glTF accessor `componentType` / `normalized` / `sparse` 读取 | loader（`GLTFLoader` 内部读取函数） | 资产解析层内部的数据解码；输出标准 `Float32Array` 给 `Geometry`，renderer / core 无感 |
+| M3 管线缓存键轻量化 + 材质 × 几何体 / 阴影 / 天空盒管线变体缓存 | core（`PipelineCache`）+ renderer（`ForwardRenderers`、`ShadowMapManager`）+ scene（`Skybox` 自身缓存） | core 只接收通用 shader/layout 对象并分配数值 ID，不依赖场景类型；renderer 只通过 `import type` 引用 `Material` / `Geometry` 并调抽象接口；`Skybox` 缓存只是既有 `render()` 内部的重复查找消除，未新增跨层依赖 |
+| M9 `layout` 纳入 PipelineCache key（随 M3） | core（`PipelineCache`） | 层内修复通用缓存正确性，无上层 API 改动 |
+| M4 动态缓冲差异脏区间上传 | core（`DynamicBuffers` 基类与子类） | 纯 core 层内优化；接口（`resetFrame` / `push` / `allocateAndWrite` / `pushVertices` / `upload`）不变，上层 `SceneBatcher` / `ForwardRenderer` 无感，自动获得静态帧 0 上传 / 局部上传收益 |
+| M5 透明实例按相机视空间深度排序 | renderer（`SceneBatcher` 排序与分组、`ForwardRenderer` 传入 `camera.viewMatrix`） | `SceneBatcher` 消费场景层 `Mesh` / `Geometry.boundingBox` 只读数据；新增的 `viewMatrix` 是上层渲染器传入的 `Mat4` 数据参数，未新增跨层 import 或让场景层感知渲染调度 |
+| M6 PBR 每张贴图绑定自身 sampler | scene（`Material.ts`）+ WGSL（`pbr.wgsl`） | 纯第 2 层内部实现：材质从 `Texture2D.sampler` 取各自 sampler，WGSL 仅更新自身 binding；renderer / core 无改动、无跨层依赖 |
+| M7 线性颜色管线（sRGB 输入解码 + tone mapping / sRGB 输出编码） | loader（贴图格式）+ scene（`Material.ts` / `Skybox.ts`）+ `src/shaders/`（各独立着色器，不抽共享 chunk） | 层内数据与着色器改动；`GLTFLoader` 只传给 `Texture2D` 的 `format` 选项，无新增跨层 import；core 的 `Texture.ts` 行为/API 未变（仅补注释） |
+| M8 Node3D 层级不变量（防成环 / 脏父链结算 / dispose 清理） | scene（`Node3D.ts`） | 纯场景图层内部修复，无新 import；所有上层（loader 构建树、renderer `updateWorldMatrix` / `traverseVisible`、demo）自动满足同一图不变量 |
+| M10 阴影自动拟合 / texel、bias 入 Frame UBO / `ndc.z<0` | scene（`Geometry.version`）+ renderer（`SceneBatcher` 统计 caster AABB、`ShadowMapManager` 拟合）+ 三份独立 WGSL | 场景提供 AABB 与版本数据，renderer 负责拟合/UBO；不新增跨层 import；`lamber.wgsl` / `phong.wgsl` / `pbr.wgsl` 各自内联同类修改，不抽公共 chunk |
+| M11 静态阴影缓存 | renderer（`SceneBatcher` caster 签名、`ForwardRenderer` 缓存判定与 Pass 调度）+ scene（`Geometry.version`） | 缓存状态留在 renderer 调度层；ShadowMapManager 只负责给定光源/bounds 生成相机与 Pass；无跨层反向依赖 |
+| M12 资源生命周期 | renderer（`ForwardRenderer.destroy`）+ scene（共享材质 fallback 引用计数、`Skybox.fromUrls` 失败清理）+ loader（按当前 scene 可达集合过滤） | 各层只释放自己创建/持有的资源：材质共享 fallback 用 scene 层 device WeakMap+refcount，loader 通过 glTF 图过滤避免创建不可达资源，renderer 只销毁自有纹理；无新增跨层 import |
+| M13 GLTFLoader 健壮性与能力 | loader（并发解码、image.uri、sampler、alphaCutoff 传递、失败清理、GLB 边界、emissive strength）+ scene（`Material.alphaCutoff`）+ 四份独立 WGSL（各自 `alphaParams` / `discard`） | loader 只产出场景对象与贴图格式/sampler 描述；材质 UBO / shader 各自独立修改（不抽公共 chunk）；`Geometry.version` 等未引入新跨层 import |
+| M14 OrbitControls 帧率无关阻尼 / Camera 缓存 / 初始目标 | controls（`OrbitControls.ts`）+ scene（`Camera.ts`）+ demo 接入层（rAF dt） | 控制器只调用相机公开 API（`isLookAtActive` / `getLookAtTarget`）；相机缓存属于 scene 层内部；renderer / loader / core 未变，无跨层反向依赖 |
+| M15 Box3 / boundingBox 快速路径 | scene（`BoundingBox.ts` / `Geometry.ts`） | 纯 scene 层内部 CPU 优化；`setFromObject` 新增可选 precise 参数向后兼容，renderer 既有 AABB 调用无接口破坏 |
+| M17 输入校验 / device.lost 处理 | core（`GPUContext.ts`、`StaticBuffers.ts`、`DynamicBuffers.ts`）+ scene（`Geometry.ts`）+ main 接入层（worker `gpu-error` 浮层） | core 只提供 `onError` / `deviceLost` / `GPUContextErrorInfo` 与 worker `postMessage` 通知，不依赖 UI / loader；main 只消费消息并显示浮层；无跨层反向依赖 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。
 

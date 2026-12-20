@@ -90,6 +90,20 @@ export class VertexBuffer extends GPUBufferWrapper implements IVertexBuffer {
     arrayStride: number,
     label = "vertex buffer",
   ) {
+    if (
+      !Number.isInteger(arrayStride) ||
+      arrayStride <= 0 ||
+      arrayStride % 4 !== 0
+    ) {
+      throw new RangeError(
+        `VertexBuffer 的 arrayStride 必须是正的 4 的倍数，当前为 ${arrayStride}`,
+      );
+    }
+    if (data.byteLength % arrayStride !== 0) {
+      throw new RangeError(
+        `VertexBuffer 数据字节数 ${data.byteLength} 必须是 arrayStride ${arrayStride} 的整数倍`,
+      );
+    }
     super(
       device,
       data.byteLength,
