@@ -15,8 +15,9 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
 
 | 场景 | 覆盖 |
 | :--- | :--- |
-| `renderer` | 7 个材质/贴图变体真实渲染、L4 `override` 特化与运行期贴图切换、L3 position-only 阴影与静态缓存、L2/绑定缓存（同 Geometry 7 个 draw 仅 3 次 vertex bind）、`renderer.stats` 汇总、无 validation/uncaptured error |
+| `renderer` | 7 个材质/贴图变体真实渲染、L4 `override` 特化与运行期贴图切换、L3 position-only 阴影与静态缓存、L2/绑定缓存（同 Geometry 7 个 draw 仅 3 次 vertex bind）、HDR target + `postProcessDrawCalls=1`、canvas resize 后 HDR target/tonemap bind group 重建、`renderer.stats` 汇总、无 validation/uncaptured error |
 | `gltf` | 真实 `DamagedHelmet.glb` 加载、fitModelToSize、两帧渲染、静态阴影跳过、`scene.dispose()` 触发 Material.adoptTextures → Texture2D.destroy（本次 5 张贴图）、无 error |
+| `hdr` | `TonemapPass` 真实 `rgba16float` → `rgba8unorm` 像素回读：0.18 经 ACES+sRGB 得到 141、alpha 0.5 透传为 128、HDR 4.0 输出 252 不溢出；无 validation error |
 | `ui` | 真实浏览器 DOM + FakeWorker 动态导入 `main.ts`：pointerdown/move/cancel 与 right pan/lostpointercapture 复位、worker error/messageerror/app-error toast、拖入 .glb、File.arrayBuffer 失败 toast、GPU device-lost 浮层 |
 | `benchmark` | 64 个共享 Geometry+Material 实例 + 12 个不同批组合的不透明物体 + 6 个透明物体；关视锥剔除；预热 4 帧后测 30 帧，并做 `sortOpaqueBatches` on/off A/B；输出 `renderer.stats` 中位数 |
 

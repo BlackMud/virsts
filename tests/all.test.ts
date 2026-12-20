@@ -11,3 +11,4 @@ import "./frustum.test.ts";
 import "./renderer-stats.test.ts";
 import "./worker-error-reporting.test.ts";
 import "./material-specialization.test.ts";
+import "./render-target.test.ts";

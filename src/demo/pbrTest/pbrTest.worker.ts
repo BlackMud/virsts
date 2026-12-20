@@ -89,7 +89,8 @@ async function initPBRDemo(
   gpu.resize(width, height);
 
   const renderer = new ForwardRenderer(gpu);
-  renderer.clearColor = { r: 0.045, g: 0.055, b: 0.075, a: 1.0 };
+  // 线性 HDR 清屏色（经 TonemapPass 后近似原来的暗蓝背景）
+  renderer.clearColor = { r: 0.0095, g: 0.0111, b: 0.0147, a: 1.0 };
   renderer.skybox = Skybox.createProceduralSky(gpu.device, 256);
 
   // 一盏带阴影的平行光 + 环境光（同时控制 PBR 的 IBL 强度）

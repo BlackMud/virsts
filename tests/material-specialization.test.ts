@@ -102,11 +102,16 @@ test("ForwardRenderer caches per-feature pipeline variants and reuses them when 
   const dev = createFakeDevice();
   const gpu: any = {
     device: dev.device,
+    canvas: { width: 320, height: 240 },
     format: "bgra8unorm",
     depthFormat: "depth24plus",
     getCurrentColorView: () => ({}),
   };
   const renderer: any = new ForwardRenderer(gpu);
+  const materialPipeline = (index: number) =>
+    dev.createdRenderPipelines.filter(
+      (desc: any) => desc.label !== "TonemapPipeline",
+    )[index];
   const geometry = new Geometry(dev.device).setAttribute(
     "position",
     new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
@@ -120,8 +125,8 @@ test("ForwardRenderer caches per-feature pipeline variants and reuses them when 
   assert.notEqual(basicWithMap, basicNoMap);
   basic.setMap(null);
   assert.equal(renderer.getOrCreatePipeline(basic, geometry), basicNoMap, "toggling baseMap back reuses cached variant");
-  assert.deepEqual(dev.createdRenderPipelines[0].fragment.constants, { hasBaseMap: 0 });
-  assert.deepEqual(dev.createdRenderPipelines[1].fragment.constants, { hasBaseMap: 1 });
+  assert.deepEqual(materialPipeline(0).fragment.constants, { hasBaseMap: 0 });
+  assert.deepEqual(materialPipeline(1).fragment.constants, { hasBaseMap: 1 });
 
   const pbr: any = new PBRMaterial();
   const pbrNoMap = renderer.getOrCreatePipeline(pbr, geometry);
@@ -130,14 +135,14 @@ test("ForwardRenderer caches per-feature pipeline variants and reuses them when 
   assert.notEqual(pbrNormal, pbrNoMap);
   pbr.setNormalMap(null);
   assert.equal(renderer.getOrCreatePipeline(pbr, geometry), pbrNoMap, "toggling normalMap back reuses cached variant");
-  assert.deepEqual(dev.createdRenderPipelines[2].fragment.constants, {
+  assert.deepEqual(materialPipeline(2).fragment.constants, {
     hasBaseMap: 0,
     hasMetallicRoughnessMap: 0,
     hasNormalMap: 0,
     hasEmissiveMap: 0,
     hasOcclusionMap: 0,
   });
-  assert.deepEqual(dev.createdRenderPipelines[3].fragment.constants, {
+  assert.deepEqual(materialPipeline(3).fragment.constants, {
     hasBaseMap: 0,
     hasMetallicRoughnessMap: 0,
     hasNormalMap: 1,
