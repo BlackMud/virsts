@@ -52,8 +52,7 @@ function showGPUDeviceLostOverlay(data: {
     document.body.appendChild(overlay);
   }
   const where = data.label ? `[${data.label}] ` : "";
-  overlay.textContent =
-    `⚠ WebGPU 设备丢失\n${where}${data.reason ?? "unknown"}: ${data.message ?? "未知错误"}\n\n请刷新页面重试。`;
+  overlay.textContent = `⚠ WebGPU 设备丢失\n${where}${data.reason ?? "unknown"}: ${data.message ?? "未知错误"}\n\n请刷新页面重试。`;
 }
 
 function formatErrorMessage(error: unknown): string {
@@ -110,9 +109,7 @@ function showToast(message: string, kind: "error" | "info" = "error"): void {
         ? "1px solid rgba(255, 120, 120, 0.5)"
         : "1px solid rgba(255, 255, 255, 0.2)",
     background:
-      kind === "error"
-        ? "rgba(100, 24, 24, 0.94)"
-        : "rgba(20, 26, 36, 0.94)",
+      kind === "error" ? "rgba(100, 24, 24, 0.94)" : "rgba(20, 26, 36, 0.94)",
     color: "#fff",
     font: "14px/1.55 system-ui, sans-serif",
     boxShadow: "0 6px 20px rgba(0, 0, 0, 0.3)",
@@ -232,10 +229,6 @@ canvas.addEventListener("lostpointercapture", (e) => {
   releaseDrag(e.pointerId);
 });
 
-window.addEventListener("blur", () => {
-  releaseDrag();
-});
-
 canvas.addEventListener("pointermove", (e) => {
   if (dragButton === 0) {
     worker.postMessage({ type: "orbit", dx: e.movementX, dy: e.movementY });
@@ -253,6 +246,11 @@ canvas.addEventListener(
   },
   { passive: false },
 );
+
+// 监听窗口事件
+window.addEventListener("blur", () => {
+  releaseDrag();
+});
 
 // 将读取到的 ArrayBuffer 零拷贝发送给渲染 Worker
 function sendGLBToWorker(buffer: ArrayBuffer): void {

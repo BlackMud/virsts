@@ -1,14 +1,14 @@
 /// <reference lib="webworker" />
-import { GPUContext, type RenderCanvas } from "../core/GPUContext";
-import { Node3D } from "../scene/Node3D";
-import { PerspectiveCamera } from "../scene/Camera";
-import { Geometry } from "../scene/Geometry";
-import { BasicMaterial } from "../scene/Material";
-import { Mesh } from "../scene/Mesh";
-import { ForwardRenderer } from "../renderer/ForwardRenderers";
-import { OrbitControls } from "../controls/OrbitControls";
+import { GPUContext, type RenderCanvas } from "../../core/GPUContext";
+import { Node3D } from "../../scene/Node3D";
+import { PerspectiveCamera } from "../../scene/Camera";
+import { Geometry } from "../../scene/Geometry";
+import { BasicMaterial } from "../../scene/Material";
+import { Mesh } from "../../scene/Mesh";
+import { ForwardRenderer } from "../../renderer/ForwardRenderers";
+import { OrbitControls } from "../../controls/OrbitControls";
 
-import { installWorkerErrorReporting } from "./workerErrorReporting";
+import { installWorkerErrorReporting } from "./../workerErrorReporting";
 installWorkerErrorReporting("robotArm.worker");
 
 let gpu: GPUContext | null = null;
@@ -94,8 +94,7 @@ async function startRobotArm(
   function animate(timeMs: number): void {
     if (!gpu || !camera || !controls) return;
     const t = timeMs * 0.001;
-    const dt =
-      lastTimeMs === null ? 0 : (timeMs - lastTimeMs) * 0.001;
+    const dt = lastTimeMs === null ? 0 : (timeMs - lastTimeMs) * 0.001;
     lastTimeMs = timeMs;
 
     // 1. 底座转盘：绕 Y 轴左右扫动
