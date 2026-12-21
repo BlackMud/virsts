@@ -123,7 +123,7 @@ export class Geometry {
    * geometry.setAttribute("normal", normals, 3);
    * ```
    */
-  setAttribute(
+  public setAttribute(
     name: vertexName,
     data: Float32Array,
     itemSize: number,
@@ -221,7 +221,7 @@ export class Geometry {
    * @throws {Error} 如果属性不存在或不是 VertexBuffer
    * @throws {RangeError} 如果新数据与现有缓冲的字节数不一致
    */
-  updateAttribute(name: vertexName, data: Float32Array): this {
+  public updateAttribute(name: vertexName, data: Float32Array): this {
     const entry = this.attributes.get(name);
     if (!entry) {
       throw new Error(`无法更新不存在的属性: ${name}`);
@@ -252,11 +252,10 @@ export class Geometry {
    * @param indices - 索引数据
    * @returns this
    */
-  setIndex(indices: Uint16Array | Uint32Array): this {
+  public setIndex(indices: Uint16Array | Uint32Array): this {
     if (indices.length > 0) {
       const firstAttr = this.attributes.values().next().value as
-        | VertexAttributeEntry
-        | undefined;
+        VertexAttributeEntry | undefined;
       if (firstAttr) {
         const vertexCount = firstAttr.buffer.vertexCount;
         let maxIndex = -1;
@@ -377,10 +376,7 @@ export class Geometry {
       ) {
         return;
       }
-      pass.setIndexBuffer(
-        rawBuffer,
-        format,
-      );
+      pass.setIndexBuffer(rawBuffer, format);
       if (cache) {
         cache.indexBuffer = rawBuffer;
         cache.indexFormat = format;
@@ -447,9 +443,7 @@ export class Geometry {
         }
       }
       if (box.isEmpty()) {
-        box
-          .expandByPoint(-0.5, -0.5, -0.5)
-          .expandByPoint(0.5, 0.5, 0.5);
+        box.expandByPoint(-0.5, -0.5, -0.5).expandByPoint(0.5, 0.5, 0.5);
       }
       this._boundingBox = box;
     }
