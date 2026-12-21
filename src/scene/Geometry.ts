@@ -21,19 +21,19 @@ import { Box3 } from "./BoundingBox";
  */
 
 /**
+ * 顶点名称
+ */
+export type vertexName = "position" | "normal" | "uv" | "color";
+
+/**
  * 引擎标准顶点属性端口规范（与 WGSL @location 一一对应）
  */
-export const ATTRIBUTE_LOCATIONS: Record<string, number> = {
+export const ATTRIBUTE_LOCATIONS: Record<vertexName, number> = {
   position: 0,
   normal: 1,
   uv: 2,
   color: 3,
 };
-
-/**
- * 顶点名称
- */
-export type vertexName = "position" | "normal" | "uv" | "color";
 
 /**
  * 顶点属性条目，封装顶点属性和索引缓冲的管理
@@ -248,6 +248,7 @@ export class Geometry {
 
   /**
    * 设置索引缓冲（支持 Uint16Array 或 Uint32Array）
+   * 有待优化
    *
    * @param indices - 索引数据
    * @returns this
@@ -282,7 +283,7 @@ export class Geometry {
    * 获取所有顶点的位置
    * @returns  返回顶点位置信息
    */
-  getPositions(): Float32Array | null {
+  public getPositions(): Float32Array | null {
     return this.positionData;
   }
 
@@ -290,7 +291,7 @@ export class Geometry {
    * 获取供 PipelineCache 使用的顶点缓冲布局数组（按 slot 顺序排列）
    * @returns 返回顶点缓冲布局数组
    */
-  getVertexBufferLayouts(): GPUVertexBufferLayout[] {
+  public getVertexBufferLayouts(): GPUVertexBufferLayout[] {
     if (this.isLayoutDirty) {
       //按slot排序
       const sorted = Array.from(this.attributes.values()).sort(
@@ -307,7 +308,7 @@ export class Geometry {
    * 返回的数组固定把 position 作为 vertex buffer slot 0 的布局描述，
    * 与 bindPosition() 绑定到 slot 0 的行为对应。
    */
-  getPositionVertexBufferLayouts(): GPUVertexBufferLayout[] {
+  public getPositionVertexBufferLayouts(): GPUVertexBufferLayout[] {
     const attr = this.attributes.get("position");
     if (!attr) {
       this.positionLayoutAttr = null;
@@ -327,7 +328,7 @@ export class Geometry {
    * @param cache - 可选的当前 Pass 绑定缓存；命中时跳过重复 setVertexBuffer / setIndexBuffer
    * @param stats - 可选的调用计数对象（记录实际发出的绑定调用）
    */
-  bind(
+  public bind(
     pass: GPURenderPassEncoder,
     cache?: GeometryBindCache,
     stats?: GeometryBindStats,
@@ -345,7 +346,7 @@ export class Geometry {
   /**
    * 阴影深度 Pass 专用：只绑定 position（按 position-only layout 处理为 slot 0）与索引缓冲。
    */
-  bindPosition(
+  public bindPosition(
     pass: GPURenderPassEncoder,
     cache?: GeometryBindCache,
     stats?: GeometryBindStats,
@@ -391,7 +392,11 @@ export class Geometry {
    * @param instanceCount - 要绘制的实例个数。
    * @param firstInstance - 第一个绘制的实例索引编号
    */
-  draw(pass: GPURenderPassEncoder, instanceCount = 1, firstInstance = 0): void {
+  public draw(
+    pass: GPURenderPassEncoder,
+    instanceCount = 1,
+    firstInstance = 0,
+  ): void {
     if (this.indexBuffer) {
       pass.drawIndexed(
         this.indexBuffer.indexCount,
@@ -409,9 +414,11 @@ export class Geometry {
   }
 
   /**
-   * 获取几何体局部空间的 AABB 包围盒（惰性计算并缓存）
+   * 获取几何体局部空间的 AABB 包围盒（惰性计算并缓存）  
+   * 当调用setAttribute,updateAttribute方法时都会将缓存置空重新计算  
+   * 时间复杂度:O(n)  
    */
-  get boundingBox(): Box3 {
+  public get boundingBox(): Box3 {
     if (!this._boundingBox) {
       const box = new Box3();
       const data = this.positionData;
@@ -453,21 +460,21 @@ export class Geometry {
   /**
    * 获取顶点属性的顶点数量
    */
-  getVertexCount(name: vertexName): number | undefined {
+  public getVertexCount(name: vertexName): number | undefined {
     return this.attributes.get(name)?.buffer.vertexCount;
   }
 
   /**
    * 获取顶点属性的步长
    */
-  getVertexArrayStride(name: vertexName): number | undefined {
+  public getVertexArrayStride(name: vertexName): number | undefined {
     return this.attributes.get(name)?.buffer.arrayStride;
   }
 
   /**
    * 销毁几何体的资源
    */
-  destroy(): void {
+  public destroy(): void {
     for (const attr of this.attributes.values()) {
       attr.buffer.destroy();
     }
@@ -520,15 +527,6 @@ export class Geometry {
     ]);
 
     // prettier-ignore
-    // const uvs = new Float32Array([
-    //   0, 1,  1, 1,  1, 0,  0, 0,
-    //   0, 1,  1, 1,  1, 0,  0, 0,
-    //   0, 1,  1, 1,  1, 0,  0, 0,
-    //   0, 1,  1, 1,  1, 0,  0, 0,
-    //   0, 1,  1, 1,  1, 0,  0, 0,
-    //   0, 1,  1, 1,  1, 0,  0, 0,
-    // ]);
-
     const uvs = new Float32Array([
       0, 1,  1, 1,  1, 0,  0, 0,
       0, 1,  1, 1,  1, 0,  0, 0,

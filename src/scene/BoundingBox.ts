@@ -114,10 +114,18 @@ export class Box3 {
 
       // 计算子 Mesh 相对于 root 节点的局部变换矩阵
       mat4.multiply(invRootWorld, node.worldMatrix, relMatrix);
-      const m0 = relMatrix[0], m1 = relMatrix[1], m2 = relMatrix[2];
-      const m4 = relMatrix[4], m5 = relMatrix[5], m6 = relMatrix[6];
-      const m8 = relMatrix[8], m9 = relMatrix[9], m10 = relMatrix[10];
-      const m12 = relMatrix[12], m13 = relMatrix[13], m14 = relMatrix[14];
+      const m0 = relMatrix[0],
+        m1 = relMatrix[1],
+        m2 = relMatrix[2];
+      const m4 = relMatrix[4],
+        m5 = relMatrix[5],
+        m6 = relMatrix[6];
+      const m8 = relMatrix[8],
+        m9 = relMatrix[9],
+        m10 = relMatrix[10];
+      const m12 = relMatrix[12],
+        m13 = relMatrix[13],
+        m14 = relMatrix[14];
 
       if (precise) {
         // 紧致路径：逐顶点做相对变换，直接标量 min/max，避免 Vec3 中间对象与函数调用
