@@ -14,9 +14,7 @@ type NumericSettingKey =
   | "shadowBias";
 
 type BooleanSettingKey =
-  | "bloomEnabled"
-  | "shadowsEnabled"
-  | "sortOpaqueBatches";
+  "bloomEnabled" | "shadowsEnabled" | "sortOpaqueBatches";
 
 interface NumericConfig {
   key: NumericSettingKey;
@@ -200,14 +198,49 @@ const PANEL_STYLE = `
 `;
 
 const BLOOM_SLIDERS: NumericConfig[] = [
-  { key: "bloomThreshold", label: "亮部阈值", min: 0, max: 4, step: 0.05, decimals: 2 },
-  { key: "bloomStrength", label: "泛光强度", min: 0, max: 2, step: 0.01, decimals: 2 },
-  { key: "bloomRadius", label: "模糊半径", min: 0, max: 3, step: 0.05, decimals: 2 },
+  {
+    key: "bloomThreshold",
+    label: "亮部阈值",
+    min: 0,
+    max: 4,
+    step: 0.05,
+    decimals: 2,
+  },
+  {
+    key: "bloomStrength",
+    label: "泛光强度",
+    min: 0,
+    max: 2,
+    step: 0.01,
+    decimals: 2,
+  },
+  {
+    key: "bloomRadius",
+    label: "模糊半径",
+    min: 0,
+    max: 3,
+    step: 0.05,
+    decimals: 2,
+  },
 ];
 
 const LIGHT_SLIDERS: NumericConfig[] = [
-  { key: "directionalLightIntensity", label: "平行光强度", min: 0, max: 5, step: 0.05, decimals: 2 },
-  { key: "ambientIntensity", label: "环境光强度", min: 0, max: 2, step: 0.02, decimals: 2 },
+  {
+    key: "directionalLightIntensity",
+    label: "平行光强度",
+    min: 0,
+    max: 5,
+    step: 0.05,
+    decimals: 2,
+  },
+  {
+    key: "ambientIntensity",
+    label: "环境光强度",
+    min: 0,
+    max: 2,
+    step: 0.02,
+    decimals: 2,
+  },
 ];
 
 export class RenderSettingsPanel {
@@ -427,11 +460,16 @@ export class RenderSettingsPanel {
         input.value = String(value);
         const config = this.numericConfigs.get(key as NumericSettingKey);
         const output = this.outputs.get(key as NumericSettingKey);
-        if (config && output) output.textContent = value.toFixed(config.decimals);
+        if (config && output)
+          output.textContent = value.toFixed(config.decimals);
       }
     }
     const disableBloom = !this.settings.bloomEnabled;
-    for (const key of ["bloomThreshold", "bloomStrength", "bloomRadius"] as const) {
+    for (const key of [
+      "bloomThreshold",
+      "bloomStrength",
+      "bloomRadius",
+    ] as const) {
       const input = this.inputs.get(key);
       if (input) input.disabled = disableBloom;
     }
