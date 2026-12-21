@@ -229,6 +229,7 @@ canvas.addEventListener("lostpointercapture", (e) => {
   releaseDrag(e.pointerId);
 });
 
+// 监听鼠标按下时的移动事件
 canvas.addEventListener("pointermove", (e) => {
   if (dragButton === 0) {
     worker.postMessage({ type: "orbit", dx: e.movementX, dy: e.movementY });
@@ -237,7 +238,7 @@ canvas.addEventListener("pointermove", (e) => {
   }
 });
 
-// 鼠标滚轮缩放视角
+// 监听鼠标滚轮缩放视角
 canvas.addEventListener(
   "wheel",
   (e: WheelEvent) => {
