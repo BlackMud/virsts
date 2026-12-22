@@ -254,6 +254,7 @@ export class GPUContext {
   }
 
   destroy(): void {
+    if (this.destroying) return;
     this.destroying = true;
     this.depthTexture?.destroy();
     this.device.destroy();

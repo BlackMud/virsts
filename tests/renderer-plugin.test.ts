@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createFakeDevice } from "./helpers/fake-gpu.ts";
 import { ForwardRenderer } from "../src/renderer/ForwardRenderers.ts";
-import type { RendererPlugin } from "../src/renderer/RendererPlugin.ts";
+import {
+  RENDERER_PLUGIN_API_VERSION,
+  type RendererPlugin,
+} from "../src/renderer/RendererPlugin.ts";
 import { installDefaultPlugins } from "../src/plugins/index.ts";
 import { createBloomPlugin } from "../src/plugins/bloom/BloomPlugin.ts";
 import { Node3D } from "../src/scene/Node3D.ts";
@@ -120,5 +123,53 @@ test("plugin hooks receive requiresShadowCasters / prepareFrame / onResize and u
     events.filter((event) => event.startsWith("prepare:")).length,
     preparesBeforeUninstall,
   );
+  renderer.destroy();
+});
+
+test("ForwardRenderer destroy is idempotent and rejects use after destroy", () => {
+  const dev = createFakeDevice();
+  const renderer = new ForwardRenderer(makeGPU(dev));
+  let uninstallCount = 0;
+  renderer.installPlugin({
+    id: "lifecycle-probe",
+    apiVersion: RENDERER_PLUGIN_API_VERSION,
+    install() {
+      return { ok: true };
+    },
+    uninstall() {
+      uninstallCount++;
+    },
+  });
+  renderer.destroy();
+  renderer.destroy();
+  assert.equal(uninstallCount, 1);
+  assert.equal(renderer.isDestroyed, true);
+  assert.deepEqual([...renderer.installedPluginIds], []);
+
+  const scene = new Node3D();
+  scene.add(new Mesh(makeTriangle(dev.device), new BasicMaterial()));
+  assert.throws(() => renderer.render(scene, makeCamera()), /已销毁/);
+  assert.throws(() => renderer.installPlugin(createBloomPlugin()), /已销毁/);
+  assert.throws(
+    () => renderer.registerRenderPass({ id: "late", execute() {} }),
+    /已销毁/,
+  );
+});
+
+test("installPlugin rejects an incompatible apiVersion without installing it", () => {
+  const dev = createFakeDevice();
+  const renderer = new ForwardRenderer(makeGPU(dev));
+  assert.throws(
+    () =>
+      renderer.installPlugin({
+        id: "future-plugin",
+        apiVersion: RENDERER_PLUGIN_API_VERSION + 1,
+        install() {
+          return {};
+        },
+      }),
+    /apiVersion/,
+  );
+  assert.deepEqual([...renderer.installedPluginIds], []);
   renderer.destroy();
 });

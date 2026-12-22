@@ -1,5 +1,8 @@
 import type { ForwardRenderer } from "../../renderer/ForwardRenderers";
-import type { RendererPlugin } from "../../renderer/RendererPlugin";
+import {
+  RENDERER_PLUGIN_API_VERSION,
+  type RendererPlugin,
+} from "../../renderer/RendererPlugin";
 import { GpuTimestampProfiler, type GpuFrameTimings } from "./GpuTimestampProfiler";
 
 export type { GpuFrameTimings } from "./GpuTimestampProfiler";
@@ -51,6 +54,7 @@ export function createDevtoolsPlugin(): RendererPlugin<DevtoolsPluginApi> {
 
   return {
     id: "devtools",
+    apiVersion: RENDERER_PLUGIN_API_VERSION,
     label: "GPU Timestamp Profiler",
     install(renderer) {
       installedRenderer = renderer;

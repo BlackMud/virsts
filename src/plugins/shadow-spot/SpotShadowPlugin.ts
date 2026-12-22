@@ -1,6 +1,7 @@
-import type {
-  RendererPlugin,
-  SecondaryShadowFrame,
+import {
+  RENDERER_PLUGIN_API_VERSION,
+  type RendererPlugin,
+  type SecondaryShadowFrame,
 } from "../../renderer/RendererPlugin";
 import { SpotShadowMapManager } from "./SpotShadowMapManager";
 import { SpotShadowPass, type SpotShadowPassState } from "./SpotShadowPass";
@@ -82,6 +83,7 @@ export function createSpotShadowPlugin(
 
   return {
     id: "shadow-spot",
+    apiVersion: RENDERER_PLUGIN_API_VERSION,
     label: "Main spotlight shadow",
     install(renderer) {
       manager = new SpotShadowMapManager(

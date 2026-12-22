@@ -1,5 +1,8 @@
 import type { ForwardRenderer } from "../../renderer/ForwardRenderers";
-import type { RendererPlugin } from "../../renderer/RendererPlugin";
+import {
+  RENDERER_PLUGIN_API_VERSION,
+  type RendererPlugin,
+} from "../../renderer/RendererPlugin";
 import { Skybox } from "./Skybox";
 
 export interface SkyboxPluginApi {
@@ -47,6 +50,7 @@ export function createSkyboxPlugin(
 
   return {
     id: "skybox",
+    apiVersion: RENDERER_PLUGIN_API_VERSION,
     label: "Procedural Skybox / Environment",
     install(renderer) {
       installedRenderer = renderer;

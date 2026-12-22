@@ -111,6 +111,8 @@
 - `Camera` / `Light`：透视 / 正交相机、平行光 / 点光 / 聚光灯数据。
 - `Material` 及子类：参数、贴图、UBO 脏标记、BindGroup、资源销毁；通过抽象方法暴露着色器与绑定信息。
 - `loader/GLTFLoader.ts`：`.glb` 二进制解析、贴图按需加载、还原 `Node3D` / `Geometry` / `Material` / `Skeleton` 层级与 `AnimationClip[]`（`getAnimations(root)`）；支持外部注入 `GLTFMaterialFactory`。
+- `loader/AssetLoader.ts`：格式无关的 `AssetLoader<TAsset, TOptions>` 合约（`id / canLoad / load`）与 `AssetLoaderRegistry`（重复 id 拒绝、显式 `loaderId` 优先、否则按注册顺序选第一个 `canLoad` 命中的 loader）；`GLTFAssetLoader` 是 GLTFLoader 的适配器，支持 `.glb` URL 与 GLB magic `ArrayBuffer`，返回 `{ root, animations }`，材质工厂通过 options 传入。
+- `scene/MaterialFactory.ts`：通用 `MaterialFactory<TContext>` 与 `MaterialFactoryRegistry<TContext>`；`GLTFMaterialFactory` 是 `MaterialFactory<GLTFMaterialContext>` 的类型别名，材质扩展仍由 loader 的工厂注入 / 场景装配完成。
 - `shaders/*.wgsl`：与材质 / 效果对应的着色器文本。
 
 **禁止**
@@ -135,6 +137,7 @@
 - `SceneBatcher`、`ShadowMapManager`：视锥剔除 / 合批、方向光自动拟合阴影、缓存签名与 Shadow Pass 录制。
 - 公开只读资源：`hdrColorView / hdrColorTexture / hdrColorFormat / hdrColorWidth / hdrColorHeight`；`pipelineCache / gpuDevice / gpuContext` 供插件使用；`renderer.stats`。
 - 限制：尚无 transient RenderTarget 自动分配 / 别名、资源读写自动推导、跨 Pass 自动颜色路由；`ForwardRenderer` 仍保留帧准备、UBO、方向光缓存、管线缓存、合批绘制与统计等职责。
+- 生命周期：`destroy()` 幂等；销毁后 `render` / `installPlugin` / `registerRenderPass` 抛错；`installPlugin` 校验 `RendererPlugin.apiVersion`（当前 `RENDERER_PLUGIN_API_VERSION = 1`）并拒绝不兼容插件；插件按安装逆序卸载，核心资源在插件卸载异常后仍继续释放再抛出首个异常。
 
 **禁止**
 
@@ -146,10 +149,11 @@
 ### 3.4 插件层：`src/plugins/`
 
 - 第一方可选能力：`bloom/`、`shadow-spot/`、`skybox/`、`devtools/`；入口 `src/plugins/index.ts`，默认组合 `installDefaultPlugins(renderer, { skyboxSize })`。参考 App 的 Worker 默认安装它们；`skyboxSize: null` 可省略 Skybox。
-- 每个插件通过 `RendererPlugin` 的 install/uninstall 生命周期拥有自己的资源、Pass 与 API：Bloom（`enabled / threshold / strength / radius / view` + onResize）、SpotShadow（`enabled / near / far / shadowBias / manager` + requiresShadowCasters / prepareFrame）、Skybox（`skybox / setProceduralSky / setSkybox` + `renderer.environment`）、Devtools（`supported / enableGpuTiming / readGpuTiming`）。
+- 每个插件通过 `RendererPlugin` 的 install/uninstall 生命周期拥有自己的资源、Pass 与 API：Bloom（`enabled / threshold / strength / radius / view` + onResize）、SpotShadow（`enabled / near / far / shadowBias / manager` + requiresShadowCasters / prepareFrame）、Skybox（`skybox / setProceduralSky / setSkybox` + `renderer.environment`）、Devtools（`supported / enableGpuTiming / readGpuTiming`）。四个插件都声明 `apiVersion: RENDERER_PLUGIN_API_VERSION`。
 - `app/renderSettings.ts` 通过 `renderer.getPlugin("bloom")` / `getPlugin("shadow-spot")` 读写参数；不再直接访问已移除的 `ForwardRenderer` 旧字段。
 - 插件可以依赖 `core` / `scene` / `shaders` / `loader` / `renderer`；**不能 import `app` / `demos`**，engine 也不能 import 插件。插件自有 shader 放各自目录（`bloom/shaders/`、`skybox/skybox.wgsl`、`shadow-spot/shadowDepth.wgsl` 等）。
 - 当前第一方插件仍与核心有少量显式契约：SpotShadow 使用核心 Frame UBO 的 secondary-shadow 槽与材质 binding 7/8；Bloom 使用 Tonemap 的 `preTonemapAdditive` 槽；Skybox 使用 MainPass 的 `environment.renderSkybox`。这些是通用 hook，不是核心对具体插件类的 import。
+- 公共扩展合约出口：`src/renderer/ExtensionPoints.ts` 统一导出 `RendererPlugin` / `RenderEnvironment` / `SecondaryShadowFrame` / `FrameTimingProfiler` / `RenderPass` / `RenderPassGraph` / `ForwardPassContext`。
 
 ### 3.5 接入层：`src/app/main.ts`、`src/app/controls/`、`src/app/ui/`、`src/demos/`
 
@@ -162,11 +166,21 @@
 
 ---
 
+### 3.6 公共入口与资源生命周期
+
+- 公共 API：`src/index.ts` 汇总 core / scene / animation / loader / renderer 合约与第一方插件 API；`src/plugins/index.ts` 可独立作为 `./plugins` 入口；`package.json` 的 `exports` 指向这两个源文件（当前是 private 源码包，不对应已发布 npm 包）。根入口不导出 app / demos / 内部 Pass 实现。
+- 资源生命周期：`ForwardRenderer.destroy()` 与 `GPUContext.destroy()` 幂等；`ForwardRenderer` 销毁后 `render` / `installPlugin` / `registerRenderPass` 抛错，`installedPluginIds` 清空；destroy 逆序卸载插件并在插件卸载异常时继续释放核心资源后重新抛出首个异常。
+- 插件版本：`RENDERER_PLUGIN_API_VERSION = 1`；插件可声明 `apiVersion`，不兼容时 `installPlugin` 拒绝且不注册；省略时按当前版本处理（兼容测试用最小插件）。
+- 资产合约：`AssetLoaderRegistry.load({ input, loaderId?, options? })` 是统一入口；`GLTFAssetLoader` 仅声明支持 `.glb` 与 GLB magic buffer，不伪装支持 `.gltf` JSON；asset root 的生命周期仍由调用方通过场景 / 材质 / 资源 dispose 管理。
+
+---
+
+## 4. 现有扩展点（插件化基础）
 ## 4. 现有扩展点（插件化基础）
 
 | 扩展点 | 所在层 | 现状 | 使用方式 |
 | :--- | :--- | :--- | :--- |
-| `GLTFMaterialFactory` | loader（第 2 层） | ✅ 已有 | `load(url, factory)` / `parseGLB(buffer, factory)` 传入自定义工厂，按 `GLTFMaterialContext` 返回任意 `Material` 子类；不改解析器就能换材质策略 |
+| `GLTFMaterialFactory` = `MaterialFactory<GLTFMaterialContext>` | loader + scene（第 2 层） | ✅ 已有（Phase 4 合约化） | `load(url, factory)` / `parseGLB(buffer, factory)` 或 `GLTFAssetLoader` 的 options 传入工厂，按 `GLTFMaterialContext` 返回任意 `Material` 子类；通用 `MaterialFactoryRegistry` 提供按名注册 / 创建（重复 id 拒绝、未知 id 抛错），不改渲染器即可换材质策略 |
 | `Material` 抽象基类 | scene（第 2 层） | ✅ 已有 | 新材质继承 `Material`：实现 `getShaderCode()`，按需重写 `getUniformFloatCount()` / `writeExtraUniforms()` / `getBindGroupLayout()` / `getBindGroup()`；`ForwardRenderer` 无需改动即可通过 `PipelineCache` 编译并绘制 |
 | `Material` 的脏标记机制 | scene（第 2 层） | ✅ 已有 | 子类内用 `markUniformDirty()`（只重传 UBO）或 `markBindGroupDirty()`（重建绑定组）；不要把材质状态改成让 renderer 每帧轮询具体字段 |
 | `PipelineCache` / `PipelineConfig` | core（第 1 层） | ✅ 已有 | 通用 shader、顶点缓冲布局、颜色 / 深度格式、混合、深度状态等配置；新增管线类型优先扩展通用配置字段，不要加“只给某个材质用”的分支 |
@@ -174,8 +188,9 @@
 | `Geometry` 工厂 / 属性接口 | scene（第 2 层） | ✅ 已有 | `setAttribute` / `setIndex` / 内置 `createBox` / `createPlane` / `createSphere`；外部可生成自定义几何体再包成 `Mesh`；新增几何类型不必修改 renderer |
 | `Node3D` 子类 / 组合 | scene（第 2 层） | ✅ 已有 | `Mesh`、`Camera`、`Light`（Light 目前是数据对象）等；自定义场景节点可继承 / 组合 |
 | `RenderPass` / `RenderPassGraph`（轻量 FrameGraph） | renderer（第 3 层） | ✅ 已有（Phase 2/3） | `renderer.registerRenderPass(pass)` 注册；`after` / `before` 软依赖稳定拓扑排序、`isActive` 跳过、`gpuTimingLabel` 计时（同名累加）、`dispose()` 回收；核心内置方向光阴影、Main、Tonemap，Bloom / SpotShadow 由插件注册。 |
-| `RendererPlugin`（第一方插件宿主） | renderer（第 3 层） | ✅ 已有（Phase 3） | `renderer.installPlugin(plugin)` 返回 API；`uninstallPlugin(id)`、`getPlugin<TApi>(id)`、`installedPluginIds`；钩子 `install/uninstall/onResize/requiresShadowCasters/prepareFrame`。第一方插件位于 `src/plugins/`，参考 App 通过 `installDefaultPlugins` 默认安装 Bloom / SpotShadow / Devtools / Skybox。 |
-| `MaterialRegistry` / `AssetLoader` 接口（建议） | loader（第 2 层） | ⏳ 可演进 | 当需要更多材质 / 模型格式插件时，在 loader 层加注册表 / 解析器接口；renderer 永远保持对格式无感 |
+| `RendererPlugin`（第一方插件宿主） | renderer（第 3 层） | ✅ 已有（Phase 3/4） | `renderer.installPlugin(plugin)` 返回 API；`uninstallPlugin(id)`、`getPlugin<TApi>(id)`、`installedPluginIds`；钩子 `install/uninstall/onResize/requiresShadowCasters/prepareFrame`；`apiVersion` 与 `RENDERER_PLUGIN_API_VERSION=1` 校验。公共合约由 `src/index.ts` / `src/renderer/ExtensionPoints.ts` 导出；第一方插件位于 `src/plugins/`，参考 App 通过 `installDefaultPlugins` 默认安装 Bloom / SpotShadow / Devtools / Skybox。 |
+| `AssetLoader` / `AssetLoaderRegistry` | loader（第 2 层） | ✅ 已有（Phase 4） | `registry.register(loader)`（重复 id 拒绝）/ `unregister` / `load({ input, loaderId?, options? })`：显式 `loaderId` 优先，否则按注册顺序选择首个 `canLoad` 命中的 loader；无 loader / 未注册显式 id 抛错。`GLTFAssetLoader` 适配 `.glb` URL 与 GLB `ArrayBuffer`，输出 `{ root, animations }` |
+| `MaterialFactoryRegistry` | scene（第 2 层） | ✅ 已有（Phase 4） | `register(id, factory)` / `unregister(id)` / `has/get/ids` / `create(id, context)`；与 `MaterialFactory<TContext>`、`GLTFMaterialFactory` 配套，保持 renderer 对具体材质无感知 |
 
 **新功能落点示例**
 
@@ -269,6 +284,7 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | Phase 1 应用层与 Demo 拆分 | `src/app/`（main / UI / controls / renderSettings / workerErrorReporting / demoRegistry）+ `src/demos/<DemoName>/` + `tests/architecture.test.ts`；引擎目录不移动 | 应用入口与引擎目录独立；`?demo=` 选择静态 Worker 工厂，默认 `skins-animal`；边界测试禁止 engine import app/demos/ui/controls/main；无渲染行为变化、无新增插件依赖 |
 | Phase 2 RenderPass 合约与 Pass 拆分（后续由 Phase 3 迁移） | renderer（`RenderPass.ts`、`RenderPassGraph.ts`、`ForwardPassContext.ts`、`passes/` 与公开 HDR getters；Phase 2 当时内置 5 个 Pass） | Phase 3 已将 SpotShadow 与 Bloom 迁入 `src/plugins/`，核心保留方向光阴影 / Main / Tonemap 三个内置 Pass 与通用插件钩子；Phase 2 的拓扑排序、isActive、同名 timing 累加与自定义 Pass 注销行为继续由 GPU/Node 回归覆盖 |
 | Phase 3 第一方插件迁移 | `src/plugins/{bloom,shadow-spot,skybox,devtools}` + `RendererPlugin.ts` + `defaultPlugins.ts`；`ForwardRenderer` 移除具体插件依赖，增加 installPlugin/uninstallPlugin/getPlugin、onResize/prepareFrame/requiresShadowCasters 钩子与通用 `RenderEnvironment` / `SecondaryShadowFrame` / `FrameTimingProfiler` / `preTonemapAdditive`；参考 App 统一 `installDefaultPlugins(renderer,{skyboxSize:256})`；`renderSettings.ts` 经插件 API 读写 | 插件自有资源、Pass、API 与 resize/卸载生命周期；engine 不 import plugins，architecture test 新增 plugins 禁止项；核心只保留通用 hook 与方向光/Main/Tonemap 内置 Pass；默认 4 插件组合保持 golden、相同时序与 11 场景 / 79 checks 不变 |
+| Phase 4 公共 API、资产 / Material 合约与生命周期加固 | 新增 `src/index.ts`、`src/renderer/ExtensionPoints.ts`、`AssetLoader.ts` / `AssetLoaderRegistry` + `GLTFAssetLoader`、`scene/MaterialFactory.ts` + registry；`RendererPlugin.apiVersion` / `RENDERER_PLUGIN_API_VERSION=1`；`ForwardRenderer` / `GPUContext` destroy 幂等与销毁后使用保护；`tests/asset-loader.test.ts` / `public-api.test.ts` / `renderer-plugin.test.ts` 覆盖 | 入口只导出引擎 / 合约 / 第一方插件，不导出 app / demos / 内部 Pass；`GLTFMaterialFactory` 类型化为 `MaterialFactory<GLTFMaterialContext>`；`GLTFAssetLoader` 仅声明 `.glb` / GLB magic 支持并返回 root + animations；不改变帧 / UBO / 材质 / shader 绑定与 golden；Node 63、GPU 11 场景 79 checks |
 | L7 真实 GPU 回归 + benchmark（`npm run test:gpu`） | `tests/gpu/`（独立测试目录：runner / scenarios / harness）；场景 import 生产模块，不进入 `src` 构建 | 测试通过公开 API + DOM 驱动，不侵入 core/renderer/scene；headless 浏览器运行真实 GPU 校验，Node 单测仍由 `npm test` 保持快速离线 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。

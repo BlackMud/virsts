@@ -2,6 +2,9 @@ import type { PipelineCache } from "../core/PipelineCache";
 import type { PerspectiveCamera } from "../scene/Camera";
 import type { ForwardRenderer } from "./ForwardRenderers";
 
+/** Version of the forward renderer plugin contract exported by this package. */
+export const RENDERER_PLUGIN_API_VERSION = 1;
+
 /** A plugin-provided secondary (non-directional) shadow frame used by core Frame UBO / bindings 7-8. */
 export interface SecondaryShadowFrame {
   enabled: boolean;
@@ -47,6 +50,8 @@ export interface RendererPluginFrameContext {
 export interface RendererPlugin<TApi = unknown> {
   readonly id: string;
   readonly label?: string;
+  /** Optional contract version; when provided it must equal RENDERER_PLUGIN_API_VERSION. */
+  readonly apiVersion?: number;
   /** Install into a renderer and return the plugin API stored for later lookup. */
   install(renderer: ForwardRenderer): TApi;
   /** Remove passes / providers / GPU resources created during install. */

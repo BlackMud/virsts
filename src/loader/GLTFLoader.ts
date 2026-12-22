@@ -3,6 +3,7 @@ import { Texture2D } from "../core/Texture";
 import { Node3D } from "../scene/Node3D";
 import { Geometry } from "../scene/Geometry";
 import { BasicMaterial, Material, PBRMaterial } from "../scene/Material";
+import type { MaterialFactory } from "../scene/MaterialFactory";
 import { Mesh } from "../scene/Mesh";
 import { Skeleton } from "../scene/Skeleton";
 import {
@@ -69,7 +70,7 @@ export interface GLTFMaterialContext {
 }
 
 // 允许外部传入自定义材质创建函数；如果不传则使用内置智能匹配
-export type GLTFMaterialFactory = (ctx: GLTFMaterialContext) => Material;
+export type GLTFMaterialFactory = MaterialFactory<GLTFMaterialContext>;
 
 interface GLTFJson {
   scene?: number;
