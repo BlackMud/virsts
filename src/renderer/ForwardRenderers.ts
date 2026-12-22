@@ -19,6 +19,14 @@ import { ShadowMapManager } from "./ShadowMapManager";
 import { SpotShadowMapManager } from "./SpotShadowMapManager";
 import { TonemapPass } from "./TonemapPass";
 import { BloomPass } from "./BloomPass";
+import { RenderPassGraph } from "./RenderPassGraph";
+import type { RenderPass } from "./RenderPass";
+import type { ForwardPassContext } from "./ForwardPassContext";
+import { DirectionalShadowPass } from "./passes/DirectionalShadowPass";
+import { SpotShadowPass } from "./passes/SpotShadowPass";
+import { MainPass } from "./passes/MainPass";
+import { BloomRenderPass } from "./passes/BloomRenderPass";
+import { TonemapRenderPass } from "./passes/TonemapRenderPass";
 import {
   GpuTimestampProfiler,
   type GpuFrameTimings,
@@ -194,12 +202,44 @@ export class ForwardRenderer {
     Material,
     MaterialPipelineEntry
   >();
+  /** Ordered FrameGraph-style pass list; external plugins may register/unregister optional passes. */
+  public readonly passGraph: RenderPassGraph<ForwardPassContext>;
   private gpuProfiler: GpuTimestampProfiler | null = null;
   private pendingGpuTiming: Promise<GpuFrameTimings> | null = null;
 
   /** 最近一帧统计（reused per frame；需要保存请复制） */
   public get stats(): Readonly<ForwardRenderStats> {
     return this.renderStats;
+  }
+
+  /** Public read-only HDR target views for passes / plugins / readback tests. Do not destroy. */
+  public get hdrColorView(): GPUTextureView {
+    return this.hdrTarget.view;
+  }
+  public get hdrColorTexture(): GPUTexture {
+    return this.hdrTarget.texture;
+  }
+  public get hdrColorFormat(): GPUTextureFormat {
+    return this.hdrTarget.format;
+  }
+  public get hdrColorWidth(): number {
+    return this.hdrTarget.width;
+  }
+  public get hdrColorHeight(): number {
+    return this.hdrTarget.height;
+  }
+  /** Bloom result view (valid whenever bloom is enabled); read-only for plugins/tests. */
+  public get bloomView(): GPUTextureView {
+    return this.bloomPass.bloomView;
+  }
+
+  public registerRenderPass(pass: RenderPass<ForwardPassContext>): this {
+    this.passGraph.register(pass);
+    return this;
+  }
+
+  public unregisterRenderPass(id: string): boolean {
+    return this.passGraph.unregister(id);
   }
 
   /** 当前 GPUDevice 是否已启用 timestamp-query feature。 */
@@ -372,6 +412,13 @@ export class ForwardRenderer {
       false,
       "ForwardRenderer SpotLights Storage",
     );
+
+    this.passGraph = new RenderPassGraph<ForwardPassContext>();
+    this.passGraph.register(new DirectionalShadowPass());
+    this.passGraph.register(new SpotShadowPass());
+    this.passGraph.register(new MainPass());
+    this.passGraph.register(new BloomRenderPass(this.bloomPass));
+    this.passGraph.register(new TonemapRenderPass(this.tonemapPass));
   }
 
   /**
@@ -595,108 +642,50 @@ export class ForwardRenderer {
     const encoder = this.device.createCommandEncoder();
     this.gpuProfiler?.beginFrame();
 
-    // Pass 1: 阴影深度通道（仅缓存失效时录制；否则直接复用现有深度图）
-    const hasShadowPasses = needsShadowRender || needsSpotShadowRender;
-    if (hasShadowPasses) {
-      this.gpuProfiler?.mark(encoder, "shadow:start");
-    }
-    if (needsShadowRender) {
-      const dirStats = this.shadowManager.renderPass(
-        encoder,
-        this.batcher.modelStorage,
-        shadowBatches,
-      );
-      stats.shadowDrawCalls += dirStats.drawCalls;
-      stats.shadowVertexBindCalls += dirStats.vertexBindCalls;
-      stats.shadowIndexBindCalls += dirStats.indexBindCalls;
-      stats.shadowPipelineSwitches += dirStats.pipelineSwitches;
-    }
-    if (needsSpotShadowRender) {
-      const spotStats = this.spotShadowManager.renderPass(
-        encoder,
-        this.batcher.modelStorage,
-        shadowBatches,
-      );
-      stats.shadowDrawCalls += spotStats.drawCalls;
-      stats.shadowVertexBindCalls += spotStats.vertexBindCalls;
-      stats.shadowIndexBindCalls += spotStats.indexBindCalls;
-      stats.shadowPipelineSwitches += spotStats.pipelineSwitches;
-    }
-    if (hasShadowPasses) {
-      this.gpuProfiler?.mark(encoder, "shadow:end");
-    }
-
-    // Pass 2: 主渲染通道（渲染到 rgba16float HDR 目标）
-    this.gpuProfiler?.mark(encoder, "main:start");
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: this.hdrTarget.view,
-          clearValue: this.clearColor,
-          loadOp: "clear",
-          storeOp: "store",
-        },
-      ],
-      depthStencilAttachment: {
-        view: this.gpu.depthTextureView,
-        depthClearValue: 1.0,
-        depthLoadOp: "clear",
-        depthStoreOp: "store",
-      },
-    });
-
-    if (this.frameBindGroup) {
-      pass.setBindGroup(0, this.frameBindGroup);
-    }
-    pass.setBindGroup(2, this.batcher.modelStorage.group);
-    pass.setBindGroup(3, this.batcher.skinMatrixStorage.group);
-
-    this.drawBatchList(pass, opaqueBatches);
-
-    // 渲染天空盒子
-    if (this.skybox) {
-      this.skybox.render(
-        pass,
-        this.pipelineCache,
-        camera,
-        this.hdrTarget.format,
-        this.gpu.depthFormat,
-      );
-      // Skybox 使用了自己的 @group(0) 绑定；后续透明批次仍需帧全局绑定组
-      if (this.frameBindGroup) {
-        pass.setBindGroup(0, this.frameBindGroup);
-      }
-      pass.setBindGroup(3, this.batcher.skinMatrixStorage.group);
-    }
-
-    this.drawBatchList(pass, transparentBatches);
-
-    pass.end();
-    this.gpuProfiler?.mark(encoder, "main:end");
-    // Pass 3: Bloom（可选，3 个全屏 Pass：提取 / 水平模糊 / 垂直模糊）
     const bloomActive = this.bloomEnabled && this.bloomStrength > 0;
-    let postProcessDraws = 0;
-    if (bloomActive) {
-      this.gpuProfiler?.mark(encoder, "bloom:start");
-      postProcessDraws += this.bloomPass.render(
-        encoder,
-        this.hdrTarget.view,
-        { threshold: this.bloomThreshold, radius: this.bloomRadius },
-      );
-      this.gpuProfiler?.mark(encoder, "bloom:end");
-    }
-    // Pass 4: HDR (+Bloom) -> ACES Filmic -> sRGB OETF 输出到 canvas
-    this.gpuProfiler?.mark(encoder, "tonemap:start");
-    this.tonemapPass.render(
+    const passContext: ForwardPassContext = {
       encoder,
-      this.hdrTarget.view,
-      this.gpu.getCurrentColorView(),
-      bloomActive ? this.bloomPass.bloomView : undefined,
-      bloomActive ? this.bloomStrength : 0,
-      this.exposure,
-    );
-    this.gpuProfiler?.mark(encoder, "tonemap:end");
-    stats.postProcessDrawCalls = postProcessDraws + 1;
+      device: this.device,
+      width: this.gpu.canvas.width,
+      height: this.gpu.canvas.height,
+      hdrView: this.hdrTarget.view,
+      hdrFormat: this.hdrTarget.format,
+      depthView: this.gpu.depthTextureView,
+      outputView: this.gpu.getCurrentColorView(),
+      scene,
+      camera,
+      stats,
+      timing: this.gpuProfiler
+        ? {
+            start: (label) =>
+              this.gpuProfiler?.mark(encoder, `${label}:start`),
+            end: (label) => this.gpuProfiler?.mark(encoder, `${label}:end`),
+          }
+        : undefined,
+      gpu: this.gpu,
+      pipelineCache: this.pipelineCache,
+      batcher: this.batcher,
+      shadowManager: this.shadowManager,
+      spotShadowManager: this.spotShadowManager,
+      opaqueBatches,
+      transparentBatches,
+      shadowBatches,
+      needsDirectionalShadow: needsShadowRender,
+      needsSpotShadow: needsSpotShadowRender,
+      spotShadowActive,
+      bloomActive,
+      bloomThreshold: this.bloomThreshold,
+      bloomRadius: this.bloomRadius,
+      bloomStrength: this.bloomStrength,
+      exposure: this.exposure,
+      bloomView: bloomActive ? this.bloomPass.bloomView : null,
+      clearColor: this.clearColor,
+      frameBindGroup: this.frameBindGroup,
+      skybox: this.skybox,
+      drawBatchList: (pass, batches) => this.drawBatchList(pass, batches),
+    };
+    this.passGraph.execute(passContext);
+
     this.device.queue.submit([encoder.finish()]);
     if (this.gpuProfiler) {
       this.pendingGpuTiming = this.gpuProfiler.endFrame();
@@ -961,6 +950,7 @@ export class ForwardRenderer {
   }
 
   destroy(): void {
+    this.passGraph.dispose();
     this.gpuProfiler?.destroy();
     this.gpuProfiler = null;
     this.pendingGpuTiming = null;

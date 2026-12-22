@@ -112,7 +112,7 @@ runScenario(async ({ check, data }) => {
   renderer.render(scene, camera);
   await device.queue.onSubmittedWorkDone();
   const first = { ...renderer.stats };
-  const shadowOn = await readHdr(device, (renderer as any).hdrTarget.texture);
+  const shadowOn = await readHdr(device, renderer.hdrColorTexture);
   check(
     "first frame records one perspective SpotShadowMap pass for all opaque casters",
     first.shadowBatches === 3 && first.shadowDrawCalls === 3 && first.mainDrawCalls === 3,
@@ -131,7 +131,7 @@ runScenario(async ({ check, data }) => {
   renderer.render(scene, camera);
   await device.queue.onSubmittedWorkDone();
   const disabledStats = { ...renderer.stats };
-  const shadowOff = await readHdr(device, (renderer as any).hdrTarget.texture);
+  const shadowOff = await readHdr(device, renderer.hdrColorTexture);
   let darkenedPixels = 0;
   let deltaSum = 0;
   for (let y = 0; y < SIZE; y++) {

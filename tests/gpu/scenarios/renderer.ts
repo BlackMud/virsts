@@ -82,8 +82,8 @@ runScenario(async ({ check, data }) => {
   check("first frame draws 7 material variants + 7 shadow batches", first.mainDrawCalls === 7 && first.shadowDrawCalls === 7, first);
   check(
     "first frame renders to HDR target and runs 4 post-process draws (3 Bloom + tonemap)",
-    (renderer as any).hdrTarget.format === "rgba16float" && first.postProcessDrawCalls === 4,
-    { hdrFormat: (renderer as any).hdrTarget.format, postProcessDrawCalls: first.postProcessDrawCalls },
+    renderer.hdrColorFormat === "rgba16float" && first.postProcessDrawCalls === 4,
+    { hdrFormat: renderer.hdrColorFormat, postProcessDrawCalls: first.postProcessDrawCalls },
   );
   check(
     "first-frame stats totals equal main + shadow",
@@ -149,10 +149,10 @@ runScenario(async ({ check, data }) => {
     "canvas resize rebuilds HDR target + tonemap bind group and still draws 7 batches",
     resized.mainDrawCalls === 7 &&
       resized.postProcessDrawCalls === 4 &&
-      (renderer as any).hdrTarget.width === 160 &&
-      (renderer as any).hdrTarget.height === 120 &&
+      renderer.hdrColorWidth === 160 &&
+      renderer.hdrColorHeight === 120 &&
       uncaptured.length === 0,
-    { stats: resized, width: (renderer as any).hdrTarget.width, height: (renderer as any).hdrTarget.height },
+    { stats: resized, width: renderer.hdrColorWidth, height: renderer.hdrColorHeight },
   );
 
   const err = await device.popErrorScope();

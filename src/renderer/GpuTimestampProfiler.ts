@@ -102,7 +102,9 @@ export class GpuTimestampProfiler {
           throw new Error(`timestamp 配对错误: ${startLabel} / ${endLabel}`);
         }
         const deltaNs = data[i + 1]! - data[i]!;
-        result[name] = Number(deltaNs) / 1_000_000;
+        // 同一标签可对应多个 Pass（例如方向光阴影 + 聚光灯阴影共用 "shadow" 桶），
+        // 因此累加而不是覆盖。
+        result[name] = (result[name] ?? 0) + Number(deltaNs) / 1_000_000;
       }
     } finally {
       this.readBuffer.unmap();
