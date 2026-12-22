@@ -18,3 +18,5 @@ import "./skinning.test.ts";
 import "./architecture.test.ts";
 import "./render-pass-graph.test.ts";
 import "./renderer-plugin.test.ts";
+import "./asset-loader.test.ts";
+import "./public-api.test.ts";

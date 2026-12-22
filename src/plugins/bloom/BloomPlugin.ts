@@ -1,4 +1,7 @@
-import type { RendererPlugin } from "../../renderer/RendererPlugin";
+import {
+  RENDERER_PLUGIN_API_VERSION,
+  type RendererPlugin,
+} from "../../renderer/RendererPlugin";
 import { BloomPass } from "./BloomPass";
 import { BloomRenderPass, type BloomRenderPassState } from "./BloomRenderPass";
 
@@ -64,6 +67,7 @@ export function createBloomPlugin(
 
   return {
     id: "bloom",
+    apiVersion: RENDERER_PLUGIN_API_VERSION,
     label: "HDR Bloom",
     install(renderer) {
       bloomPass = new BloomPass(

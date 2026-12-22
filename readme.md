@@ -16,12 +16,15 @@ npm run dev
 
 - `npm run build`：执行 `tsc && vite build`，静态产物输出到 `dist/`
 - `npm run preview`：本地预览构建产物
-- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 57 项，无需浏览器 / GPU）
+- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 63 项，无需浏览器 / GPU）
 - `npm run test:gpu`：可选的真实浏览器 GPU 回归（renderer / gltf / hdr / bloom / visual / spot-shadow / skinning / screenshots / ui / benchmark / gpu-timing 十一场景；需要支持 WebGPU 的 Edge/Chrome，可用 `GPU_TEST_BROWSER` 指定浏览器路径；详见 [tests/gpu/README.md](./tests/gpu/README.md)）
 - 交互：左键拖拽旋转、右键拖拽平移、滚轮缩放；右上角按钮或直接拖入 `.glb` 可热替换模型
 - 架构边界：`tests/architecture.test.ts` 禁止 core / scene / renderer / loader / animation / shaders / math 导入 app / demos / plugins / ui / controls / main
 - Demo 选择：通过 `?demo=skins-animal|pbr|gltf|shadow` 切换（默认 `skins-animal`）；注册表在 `src/app/demoRegistry.ts`，应用入口 `src/app/`，Worker 演示 `src/demos/`；新增 Demo 不再修改 main.ts 的注释开关
 - 第一方插件：Bloom / SpotLight shadow / Skybox / Devtools 位于 `src/plugins/`；参考 App 在 Worker 初始化时调用 `installDefaultPlugins(renderer, { skyboxSize: 256 })` 默认安装（`skyboxSize: null` 可关闭天空盒）；宿主 API 为 `installPlugin` / `uninstallPlugin` / `getPlugin`
+- 公共 API：`src/index.ts`（curated engine / contracts / plugins barrel）与 `src/plugins/index.ts`；`package.json` 的 `exports` 暴露 `.` 与 `./plugins`（当前是 private 源码包，尚未发布 npm 包）
+- 资产 / Material 合约：`AssetLoaderRegistry` + `GLTFAssetLoader`（`.glb` URL 或 GLB `ArrayBuffer` → `{ root, animations }`）；`MaterialFactoryRegistry` + `MaterialFactory`（`GLTFMaterialFactory` 是其 GLTF 特化）；`RENDERER_PLUGIN_API_VERSION = 1` 与 `RendererPlugin.apiVersion` 兼容校验
+- 生命周期：`ForwardRenderer.destroy()` / `GPUContext.destroy()` 幂等；销毁后 `render` / `installPlugin` / `registerRenderPass` 抛错；插件按安装逆序卸载
 - 渲染参数面板：画布右侧可折叠面板，按 **Bloom 后处理 / 色调映射 / 光照 / 阴影 / 渲染选项** 分类；阴影内含平行光/聚光灯阴影开关与 Bias 滑块，实时同步 PBR / GLTF / SkinsAnimalTest Worker 并更新画面，`恢复默认` 一键重置（`src/app/ui/RenderSettingsPanel.ts` + `src/app/renderSettings.ts`）
 
 ---

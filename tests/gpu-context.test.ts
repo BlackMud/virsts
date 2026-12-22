@@ -68,11 +68,19 @@ test("GPUContext device.lost updates state, notifies worker host, and ignores in
     const events2: any[] = [];
     ctx2.onError((event: any) => events2.push(event));
     const postedBefore = posted.length;
+    let destroyCalls = 0;
+    const originalDestroy = dev2.device.destroy;
+    dev2.device.destroy = () => {
+      destroyCalls++;
+      originalDestroy();
+    };
+    ctx2.destroy();
     ctx2.destroy();
     dev2.device.resolveLost({ reason: "destroyed", message: "destroyed intentionally" });
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(dev2.device.destroyed, true);
+    assert.equal(destroyCalls, 1);
     assert.equal(events2.length, 0);
     assert.equal(posted.length, postedBefore);
     assert.equal(ctx2.isDeviceLost, false);

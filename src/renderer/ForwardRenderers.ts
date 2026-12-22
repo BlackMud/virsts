@@ -19,11 +19,12 @@ import { TonemapPass } from "./TonemapPass";
 import { RenderPassGraph } from "./RenderPassGraph";
 import type { RenderPass } from "./RenderPass";
 import type { ForwardPassContext } from "./ForwardPassContext";
-import type {
-  FrameTimingProfiler,
-  RenderEnvironment,
-  RendererPlugin,
-  SecondaryShadowFrame,
+import {
+  RENDERER_PLUGIN_API_VERSION,
+  type FrameTimingProfiler,
+  type RenderEnvironment,
+  type RendererPlugin,
+  type SecondaryShadowFrame,
 } from "./RendererPlugin";
 import { DirectionalShadowPass } from "./passes/DirectionalShadowPass";
 import { MainPass } from "./passes/MainPass";
@@ -196,10 +197,15 @@ export class ForwardRenderer {
   >();
   private timingProfiler: FrameTimingProfiler | null = null;
   private pendingFrameTiming: Promise<Record<string, number>> | null = null;
+  private destroyed = false;
 
   /** 最近一帧统计（reused per frame；需要保存请复制） */
   public get stats(): Readonly<ForwardRenderStats> {
     return this.renderStats;
+  }
+
+  public get isDestroyed(): boolean {
+    return this.destroyed;
   }
 
   /** Public read-only HDR target views for passes / plugins / readback tests. Do not destroy. */
@@ -226,6 +232,9 @@ export class ForwardRenderer {
   }
 
   public registerRenderPass(pass: RenderPass<ForwardPassContext>): this {
+    if (this.destroyed) {
+      throw new Error("ForwardRenderer 已销毁，无法注册 RenderPass");
+    }
     this.passGraph.register(pass);
     return this;
   }
@@ -236,9 +245,20 @@ export class ForwardRenderer {
 
   /** Install a renderer plugin and return its API (or throw on duplicate id). */
   public installPlugin<TApi>(plugin: RendererPlugin<TApi>): TApi {
+    if (this.destroyed) {
+      throw new Error("ForwardRenderer 已销毁，无法安装插件");
+    }
     if (!plugin.id) throw new Error("RendererPlugin.id 不能为空");
     if (this.plugins.has(plugin.id)) {
       throw new Error(`RendererPlugin id 重复: ${plugin.id}`);
+    }
+    if (
+      plugin.apiVersion !== undefined &&
+      plugin.apiVersion !== RENDERER_PLUGIN_API_VERSION
+    ) {
+      throw new Error(
+        `RendererPlugin ${plugin.id} apiVersion=${plugin.apiVersion} 不兼容，当前要求 ${RENDERER_PLUGIN_API_VERSION}`,
+      );
     }
     const api = plugin.install(this);
     this.plugins.set(plugin.id, { plugin, api });
@@ -456,6 +476,9 @@ export class ForwardRenderer {
   }
 
   render(scene: Node3D, camera: PerspectiveCamera): void {
+    if (this.destroyed) {
+      throw new Error("ForwardRenderer 已销毁，无法 render");
+    }
     const renderStart = performance.now();
     const stats = this.renderStats;
     Object.assign(stats, EMPTY_FORWARD_RENDER_STATS);
@@ -928,8 +951,15 @@ export class ForwardRenderer {
   }
 
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    let firstUninstallError: unknown;
     for (const id of [...this.plugins.keys()].reverse()) {
-      this.uninstallPlugin(id);
+      try {
+        this.uninstallPlugin(id);
+      } catch (error) {
+        if (firstUninstallError === undefined) firstUninstallError = error;
+      }
     }
     this.passGraph.dispose();
     this.timingProfiler?.destroy();
@@ -945,5 +975,6 @@ export class ForwardRenderer {
     this.environment?.destroy?.();
     this.environment = null;
     this.fallbackEnvTexture.destroy();
+    if (firstUninstallError !== undefined) throw firstUninstallError;
   }
 }
