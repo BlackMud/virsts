@@ -4,6 +4,8 @@
 > 关键词：**必须** = 合并前必须满足；**禁止** = 不得新增；**建议** = 推荐做法，可按实际情况说明偏离原因。
 > 目标：保持三层职责独立、依赖单向、低耦合，让材质、资产格式、渲染特性等后续可以按插件方式扩展，而不是不断改动核心。
 
+> GPU 资源分类、绑定组布局、Pass 资源映射与显存生命周期见第 8 节「GPU 资源分配与显存架构」。
+
 ---
 
 ## 1. 分层与目录
@@ -176,7 +178,6 @@
 ---
 
 ## 4. 现有扩展点（插件化基础）
-## 4. 现有扩展点（插件化基础）
 
 | 扩展点 | 所在层 | 现状 | 使用方式 |
 | :--- | :--- | :--- | :--- |
@@ -288,6 +289,141 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | L7 真实 GPU 回归 + benchmark（`npm run test:gpu`） | `tests/gpu/`（独立测试目录：runner / scenarios / harness）；场景 import 生产模块，不进入 `src` 构建 | 测试通过公开 API + DOM 驱动，不侵入 core/renderer/scene；headless 浏览器运行真实 GPU 校验，Node 单测仍由 `npm test` 保持快速离线 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。
+
+
+## 8. GPU 资源分配与显存架构
+
+本节详细梳理引擎底层所使用的所有 **GPU 显存资源（Buffers、Textures、Samplers、Pipelines）** 的分配策略、数据结构对齐规范、双通道绑定组（`@group`）分布以及显存生命周期管理机制。
+
+---
+
+### 8.1 核心设计原则：三频资源隔离（Three-Frequency Binding）
+
+为了最大化降低 CPU 录制渲染指令（Draw Call）与频繁切换 `GPUBindGroup` 的硬件开销，引擎严格按照**“数据更新频率”**将所有着色器资源划分为三个独立层级：
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ 顶点与索引输入槽 (Vertex / Index Slots — 按几何体 Geometry 切换，支持合批)     │
+│  • Vertex Slot 0: position (Float32 × 3, 12B) ──► @location(0)               │
+│  • Vertex Slot 1: normal   (Float32 × 3, 12B) ──► @location(1)               │
+│  • Vertex Slot 2: uv       (Float32 × 2,  8B) ──► @location(2)               │
+│  • Index Buffer : Uint16 (2B) / Uint32 (4B) 三角形绕序索引                    │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ @group(0) ：【整帧全局共享频段】— 每帧仅上传 & 绑定 1 次（全场景通用）         │
+│  • @binding(0) UniformBuffer (272 Bytes / 68 floats):                        │
+│      - [0..15]  viewProj (mat4x4<f32>): 主相机视图投影矩阵                    │
+│      - [16..31] lightViewProj (mat4x4<f32>): 平行光阴影相机视图投影矩阵        │
+│      - [32..35] cameraPos (xyz) + pointLightCount (w)                        │
+│      - [36..39] dirLightDirection (xyz) + dirLightIntensity (w)              │
+│      - [40..43] dirLightColor (rgb) + ambientIntensity (w)                   │
+│      - [44..47] spotLightCount (x) + dirShadowEnabled (y) + texelSize/bias(zw)│
+│      - [48..63] secondaryShadowLightVP: SpotShadow 插件填充的阴影视图投影矩阵     │
+│      - [64..67] secondaryShadowEnabled (x) + texelSize (y) + bias (z) + 保留  │
+│  • @binding(1) DynamicStorageBuffer (32 Bytes / 盏): 动态多点光源数组         │
+│      - [0..3]   pos (xyz) + intensity (w)                                    │
+│      - [4..7]   color (rgb) + pad (w)                                        │
+│  • @binding(2) GPUTextureView: 2048×2048 实时阴影深度贴图 (depth32float)      │
+│  • @binding(3) GPUSampler: 硬件深度比较采样器 (sampler_comparison, "less")    │
+│  • @binding(4) DynamicStorageBuffer (48 Bytes / 盏): 动态多聚光灯数组         │
+│      - [0..3]   pos (xyz) + intensity (w)                                    │
+│      - [4..7]   direction (xyz) + cos(innerAngle) (w)                        │
+│      - [8..11]  color (rgb) + cos(outerAngle) (w)                            │
+│  • @binding(5) GPUTextureView (cube): 天空盒环境反射立方体贴图 (带 Mipmap)     │
+│  • @binding(6) GPUSampler: 环境贴图三线性过滤采样器 (mipmapFilter: "linear")   │
+│  • @binding(7) GPUTextureView: 1024×1024 主聚光灯阴影深度贴图 (depth32float)   │
+│  • @binding(8) GPUSampler: 聚光灯阴影硬件深度比较采样器 (sampler_comparison)   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ @group(1) ：【材质资源频段】— 仅在切换不同材质实例时重新绑定（支持状态去重）   │
+│  ▶ 标准材质布局 (Basic / Lambert / Phong):                                   │
+│    • @binding(0) UniformBuffer (32B 或 48B): baseColor + specularParams + alphaParams│
+│    • @binding(1) GPUSampler: 双线性/Mipmap 纹理采样器 (全局缓存池复用)        │
+│    • @binding(2) GPUTextureView: baseMap 基础色贴图 (无贴图时用 1×1 纯白兜底) │
+│  ▶ 物理渲染材质布局 (PBRMaterial):                                           │
+│    • @binding(0) UniformBuffer (64B): baseColor + pbrFactors + emissiveFactor + alphaParams│
+│    • @binding(1) GPUSampler: baseMap 自身采样器                              │
+│    • @binding(2) GPUTextureView: baseMap (基础反照率贴图)                     │
+│    • @binding(3) GPUTextureView: metallicRoughnessMap (G:粗糙度, B:金属度)    │
+│    • @binding(4) GPUTextureView: normalMap (默认 1×1 平坦法线 128,128,255)    │
+│    • @binding(5) GPUTextureView: emissiveMap (自发光贴图)                     │
+│    • @binding(6) GPUTextureView: occlusionMap (R: 环境遮蔽, 默认 1×1 白)      │
+│    • @binding(7) GPUSampler: metallicRoughnessMap 自身采样器                 │
+│    • @binding(8) GPUSampler: normalMap 自身采样器                             │
+│    • @binding(9) GPUSampler: emissiveMap 自身采样器                           │
+│    • @binding(10) GPUSampler: occlusionMap 自身采样器                         │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ @group(2) ：【物体实例变换频段】— 每帧合批上传 1 次，按 instanceIdx 索引读取   │
+│  • @binding(0) DynamicStorageBuffer (160 Bytes / 物体):                      │
+│      - [0..15]  model (mat4x4<f32>, 64B): 物体世界变换矩阵                    │
+│      - [16..31] normalMatrix (mat4x4<f32>, 64B): 模型矩阵逆转置矩阵           │
+│      - [32..35] instanceColor (vec4<f32>, 16B): 实例颜色乘数                   │
+│      - [36..39] skinParams (vec4<f32>, 16B): x=skinMatrix offset, y=jointCount│
+├──────────────────────────────────────────────────────────────────────────────┤
+│ @group(3) ：【蒙皮骨骼频段】— 当前帧所有 Skeleton 的蒙皮矩阵                   │
+│  • @binding(0) DynamicStorageBuffer (64 Bytes / 骨骼):                       │
+│      - jointMatrix = joint.worldMatrix × inverseBindMatrix (mat4x4<f32>)     │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+> `@group(2)` 每个实例 **160 Bytes**：`model` 64B + `normalMatrix` 64B + `instanceColor` 16B + `skinParams` 16B；`@group(3)` 的 `skinMatrixStorage` 每骨骼 64B，由 `Skeleton.updateJointMatrices()` 按 `joint.worldMatrix × inverseBindMatrix` 计算，`SceneBatcher` 每帧按 Skeleton 去重上传（`scene.updateWorldMatrix` 之后）。
+
+---
+
+### 8.2 底层 GPU 资源分类明细
+
+#### 8.2.1 缓冲区资源 (`src/core/buffer/`)
+
+| 封装类 | WebGPU 标志 (`GPUBufferUsage`) | 容量与扩容策略 | 对齐要求 | 典型用途 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`VertexBuffer`** | `VERTEX \| COPY_DST` | 静态固定大小 | 4 字节对齐 | SoA 独立存储顶点位置、法线、UV |
+| **`IndexBuffer`** | `INDEX \| COPY_DST` | 静态固定大小 | 4 字节对齐 | 存储 `uint16` / `uint32` 三角形索引 |
+| **`UniformBuffer`** | `UNIFORM \| COPY_DST` | 静态固定大小 | 16 字节对齐 | 相机/全局光照 UBO、单个材质参数 UBO |
+| **`DynamicStorageBuffer`** | `STORAGE \| COPY_DST` | **2 倍自动扩容** + 差异比较的脏区间局部上传 | 紧致 4 字节 | 物体矩阵数组、动态点光源数组、动态聚光灯数组 |
+| **`DynamicUniformBuffer`** | `UNIFORM \| COPY_DST` | **2 倍自动扩容** + 动态偏移 | 256 字节对齐 | 预留用于动态独立 UBO 块切片 |
+| **`DynamicVertexBuffer`** | `VERTEX \| COPY_DST` | **2 倍自动扩容** + 差异比较的脏区间局部上传 | 4 字节对齐 | 预留用于动态粒子或实时变形网格 |
+
+---
+
+#### 8.2.2 纹理与深度缓冲资源 (`src/core/GPUContext.ts` & `Texture.ts`)
+
+| 资源名称 | 纹理格式 (`GPUTextureFormat`) | 用途标志 (`GPUTextureUsage`) | 尺寸规格 | 所属阶段与作用 |
+| :--- | :--- | :--- | :--- | :--- |
+| **主屏幕颜色缓冲** | `navigator.gpu.getPreferredCanvasFormat()` | `RENDER_ATTACHMENT` | 与 Canvas 等大 | Tonemap 输出 Pass 的最终呈现目标 |
+| **HDR 离屏颜色目标** | `rgba16float` | `RENDER_ATTACHMENT \| TEXTURE_BINDING \| COPY_SRC` | 与 Canvas 等大 | 主渲染通道颜色附件：线性 HDR 光照与透明混合；Tonemap Pass 读取后输出到 canvas |
+| **Bloom 半分辨率目标** | `rgba16float` | `RENDER_ATTACHMENT \| TEXTURE_BINDING \| COPY_SRC` | 与 Canvas 一半（1×1 下限） | `Bloom Target` / `Bloom Temp Target`：亮部提取、水平/垂直 Gaussian 模糊 ping-pong，由 Tonemap 合成 |
+| **主屏幕深度缓冲** | `depth24plus` | `RENDER_ATTACHMENT` | 与 Canvas 等大 | 主渲染通道的前后遮挡测试（Early-Z） |
+| **阴影深度贴图** | `depth32float` | `RENDER_ATTACHMENT \| TEXTURE_BINDING` | `2048 × 2048` | Pass 1 写入太阳视角深度，Pass 2 采样对比阴影 |
+| **聚光灯阴影深度贴图** | `depth32float` | `RENDER_ATTACHMENT \| TEXTURE_BINDING` | `1024 × 1024` | 主聚光灯（spotLights[0]）透视 Shadow Pass 写入，主通道通过 binding 7/8 采样 3×3 PCF |
+| **模型与程序化贴图** | `rgba8unorm` | `TEXTURE_BINDING \| COPY_DST \| RENDER_ATTACHMENT` | 视资产而定 | 表面颜色、金属粗糙度、法线、自发光贴图（支持 GPU 全屏 Mipmap 生成） |
+| **1×1 兜底纯色纹理** | `rgba8unorm` | `TEXTURE_BINDING \| COPY_DST` | `1 × 1` | 无贴图时的纯白 `(255,255,255,255)` 或平坦法线 `(128,128,255,255)` 占位；按 `GPUDevice` 共享（WeakMap + 引用计数），最后一个材质释放引用时才销毁 |
+
+---
+
+#### 8.2.3 多渲染通道（Multi-Pass）资源绑定映射表
+
+每帧 `ForwardRenderer.render()` 先做帧准备，再执行 `RenderPassGraph`。下表中的主通道、方向光阴影与 Tonemap 是核心内置；Bloom 与主聚光灯阴影由参考 App 默认安装的 `src/plugins/bloom`、`src/plugins/shadow-spot` 插件注册（两者可选，`isActive` 决定是否录制）。默认最多八个通道，阴影缓存命中时跳过阴影通道：
+
+| 渲染通道 | 颜色附件 | 深度附件 | `@group(0)` 绑定 | `@group(1)` 绑定 | `@group(2)` 绑定 | `@group(3)` 绑定 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Pass 1a: `ShadowPass`（方向光）** | 无 (`[]`) | `shadowDepthView` (`depth32float`) | `shadowLightUBO` (64B `lightViewProj`) | `modelStorage` (160B/物体，含 skinParams) | `skinMatrixStorage` (64B/骨骼) | 未使用 |
+| **Pass 1b: `SpotShadowMap Pass`（主聚光灯）** | 无 (`[]`) | SpotShadow 插件 manager.depthView (`depth32float`) | `spotShadowLightUBO` (64B `lightViewProj`) | `modelStorage` (160B/物体) | `skinMatrixStorage` (64B/骨骼) | 未使用 |
+| **Pass 2: `MainPass`** | `hdrTarget.view` (`rgba16float`) | `gpu.depthTextureView` (`depth24plus`) | `frameUBO` (68 floats) + `pointLightStorage` + `shadowDepthView`/`shadowSampler` (2/3) + `spotLightStorage` (4) + `envMap`/`envSampler` (5/6) + `spotShadowDepthView`/`spotShadowSampler` (7/8) | 当前合批材质的 `BindGroup` | `modelStorage` (160B/物体：model + normalMatrix + instanceColor + skinParams) | `skinMatrixStorage` (64B/骨骼；`vs_skinned` / 蒙皮阴影读取) |
+| **Pass 3: `Bloom Extract Pass`** | `bloomTarget.view`（半分辨率 `rgba16float`） | 无 | `sceneColor` (binding 0) + `linearSampler` (binding 1) + `Bloom Extract Settings` UBO (binding 2) | 未使用 | 未使用 | 未使用 |
+| **Pass 4: `Bloom Blur Horizontal Pass`** | `bloomTempTarget.view`（半分辨率 `rgba16float`） | 无 | `bloomTarget.view` (binding 0) + `linearSampler` (binding 1) + `Bloom Horizontal Settings` UBO (binding 2) | 未使用 | 未使用 | 未使用 |
+| **Pass 5: `Bloom Blur Vertical Pass`** | `bloomTarget.view`（半分辨率 `rgba16float`） | 无 | `bloomTempTarget.view` (binding 0) + `linearSampler` (binding 1) + `Bloom Vertical Settings` UBO (binding 2) | 未使用 | 未使用 | 未使用 |
+| **Pass 6: `TonemapPass`** | `currentColorView`（canvas 格式） | 无 | `hdrColor` texture (binding 0) + `hdrSampler` (binding 1) + `bloomColor` texture (binding 2) + `Tonemap Settings` UBO (binding 3: x=bloomStrength, y=exposure) | 未使用 | 未使用 | 未使用 |
+
+---
+
+### 8.3 显存生命周期与防泄漏管理机制
+
+为避免 WebGPU 底层显存泄漏或 GPU 指令队列读写竞态冲突，引擎建立了严格的生命周期规则：
+
+1. **动态缓冲扩容的队列围栏安全回收 (`DynamicBufferBase`)**：
+   * 当 `DynamicStorageBuffer` 容量不足触发 2 倍扩容（`allocateStorage`）时，新缓冲立即替换并重建 `BindGroup`；旧缓冲不会立刻同步销毁，而是挂载到 `device.queue.onSubmittedWorkDone()` 回调中，**等待上一帧已提交的 GPU 指令全部执行完毕后再安全调用 `.destroy()`**。`DynamicStorageBuffer.push` / `DynamicUniformBuffer.allocateAndWrite` 在推进游标前拒绝超过 `elementFloatCount` 的 values（短于对齐槽位仍允许）；`DynamicVertexBuffer.pushVertices` 要求长度为 `elementFloatCount` 的整数倍。
+2. **场景树多态去重清理 (`Node3D.dispose()`)**：
+    * 切换或销毁场景时，通过 `Node3D.dispose()` 深度遍历整棵子树，利用 `Set` 登记表对跨模型共享的 `Geometry`（顶点与索引缓冲）和 `Material`（材质 UBO）进行**引用去重**；材质兜底纹理按 `GPUDevice` 共享并带引用计数，材质 `destroy()` 只减引用，最后一个引用释放时销毁一次。`GLTFLoader` 创建的贴图通过 `Material.adoptTextures()` 交给材质引用计数托管（多材质共享同一 `Texture2D` 时最后一个 material.destroy 才释放，`Texture2D.destroy()` 幂等），因此场景 `dispose()` 会一并回收 GLTF 贴图。`ForwardRenderer.destroy()` 也会释放 1×1×6 fallback 环境纹理与天空盒/阴影/缓冲等自有资源。
+3. **全局只读资源池跨场景常驻复用**：
+   * 编译后的 `GPUShaderModule`、`GPURenderPipeline`（保存在 `PipelineCache` 中）、`GPUBindGroupLayout`（保存在 `WeakMap` 中）以及 `GPUSampler`（保存在 `Texture2D` 采样器缓存池中）在引擎生命周期内常驻复用，消除运行时重复编译与创建开销。
 
 ---
 
