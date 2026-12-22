@@ -10,7 +10,7 @@ import {
 } from "../../core/buffer";
 import { PipelineCache } from "../../core/PipelineCache";
 import { PerspectiveCamera } from "../../scene/Camera";
-import { OrbitControls } from "../../controls/OrbitControls";
+import { OrbitControls } from "../../app/controls/OrbitControls";
 
 const shaderCode = /* wgsl */ `
 struct Frame { viewProj: mat4x4<f32> };
@@ -42,7 +42,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
-import { installWorkerErrorReporting } from "../workerErrorReporting";
+import { installWorkerErrorReporting } from "../../app/workerErrorReporting";
 installWorkerErrorReporting("onlyOrbitControls.worker");
 
 let gpu: GPUContext | null = null;

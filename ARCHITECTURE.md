@@ -11,7 +11,7 @@
 ```text
 ┌────────────────────────────────────────────────────────────────────┐
 │ 接入层 / 示例（不属于可复用引擎核心）                                  │
-│   src/main.ts、src/controls/、src/ui/、src/demo/                      │
+│   src/app/main.ts、src/app/controls/、src/app/ui/、src/demos/                      │
 │   - 浏览器入口、输入交互、可运行 Demo；允许依赖下面的所有层              │
 └────────────────────────────────────────────────────────────────────┘
                               │
@@ -133,11 +133,13 @@
 - 不把新的 UI / 输入 / Demo 逻辑塞进 renderer。
 - 不把某个 Pass 的私有状态塞进 `core` 的通用缓冲类；Pass 专属资源放在 Pass / Manager 自己内部。
 
-### 3.4 接入层：`src/main.ts`、`src/controls/`、`src/ui/`、`src/demo/`
+### 3.4 接入层：`src/app/main.ts`、`src/app/controls/`、`src/app/ui/`、`src/demos/`
 
 - 负责浏览器入口、输入事件、Demo 装配；可以依赖引擎所有层。
 - 不能成为引擎层反向 import 的对象。
-- `src/ui/RenderSettingsPanel.ts` 只负责画布右侧可折叠参数面板的 DOM / 交互 / 展示；共享设置模型（默认值、归一化、`applyRenderSettings` / `captureRenderSettings`）在 `src/demo/renderSettings.ts`，主线程与 PBR / GLTF Worker 通过 `render-settings` / `render-settings-snapshot` 消息同步，不把 DOM 带入 renderer。
+- `src/app/ui/RenderSettingsPanel.ts` 只负责画布右侧可折叠参数面板的 DOM / 交互 / 展示；共享设置模型（默认值、归一化、`applyRenderSettings` / `captureRenderSettings`）在 `src/app/renderSettings.ts`，主线程与 PBR / GLTF Worker 通过 `render-settings` / `render-settings-snapshot` 消息同步，不把 DOM 带入 renderer。
+- `src/app/demoRegistry.ts` 集中登记可用 Demo（`skins-animal` / `pbr` / `gltf` / `shadow`）；`src/app/main.ts` 只按 `?demo=` 选择 worker，默认 `skins-animal`，新增 Demo 不再修改注释列表。所有 Worker 演示入口独立放在 `src/demos/<DemoName>/`。
+- `tests/architecture.test.ts` 自动扫描引擎目录（core / scene / renderer / loader / animation / shaders / math）的 import，禁止引用 app / demos / ui / controls / main；确保应用层拆分不会回流。
 - Demo worker 里的演示 / 调试代码（如只读的控制台日志）不要把业务逻辑写进引擎模块。
 
 ---
@@ -243,9 +245,10 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | 视觉 / 像素级回归（L7 延伸） | `tests/gpu/scenarios/visual.ts` + `tests/gpu/half.ts`；仅消费生产 renderer 公开/运行时可见资源，不进入 `src` | 测试读取真实 HDR 目标与 Tonemap 输出做像素断言；不侵入运行时 API，不改变渲染逻辑 |
 | GPU timestamp-query 基准 | core（`GPUContext.create` 可选请求 `timestamp-query` + `timestampQueryEnabled`）+ renderer（`GpuTimestampProfiler`、`ForwardRenderer.enableGpuTiming()/readGpuTiming()` 在 Pass 边界写 timestamp）+ `tests/gpu/scenarios/gpu-timing.ts` | 计时是 opt-in，未请求 feature 时 `enableGpuTiming()` 返回 false；profiler 只管理 query set / resolve / map readback，不改变 Pass 逻辑；不支持 feature 的硬件场景 skipped |
 | Golden PNG 截图回归 | `tests/gpu/screenshotScene.ts` + `tests/gpu/scenarios/screenshots.ts` + `tests/gpu/golden/hdr-bloom.png` + runner 的 `/golden/` 与 `--update-golden` 支持 | 测试独立目录，不进入 src 构建；场景消费生产模块 + 真实 HDR/Bloom 目标，仅做容差比较；golden 需显式重建，不影响运行时 |
-| 实时渲染参数面板 | `src/ui/RenderSettingsPanel.ts` + `src/demo/renderSettings.ts` + `main.ts` / PBR & GLTF Worker | UI 面板归类 Bloom / 色调映射 exposure / 光照 / 阴影 / 渲染选项；只通过 `render-settings` 消息改 `ForwardRenderer` 公开字段，Worker 回传快照同步；面板可折叠、恢复默认；不增加引擎层 DOM 依赖 |
+| 实时渲染参数面板 | `src/app/ui/RenderSettingsPanel.ts` + `src/app/renderSettings.ts` + `main.ts` / PBR & GLTF Worker | UI 面板归类 Bloom / 色调映射 exposure / 光照 / 阴影 / 渲染选项；只通过 `render-settings` 消息改 `ForwardRenderer` 公开字段，Worker 回传快照同步；面板可折叠、恢复默认；不增加引擎层 DOM 依赖 |
 | 主聚光灯实时透视阴影 | renderer（新增 `SpotShadowMapManager.ts`；`ForwardRenderer` 的缓存/双阴影 Pass 调度、Frame UBO 68 floats、binding 7/8、`spotShadowEnabled`；`renderSettings` 与面板开关）+ shaders（`pbr.wgsl` / `lamber.wgsl` / `phong.wgsl` 各自新增 `calcSpotShadow`，不共享 chunk）+ scene（`SpotLight` 既有字段，无新增依赖）+ demo（`gltfTest.worker.ts` 舞台聚光灯）+ tests（fake-GPU `spot-shadow.test.ts` / GPU `spot-shadow.ts`） | 聚光灯阴影仍由 renderer 负责；材质只消费 Frame UBO / 独立深度图 binding 做 3×3 PCF，仅主 `spotLights[0]` 乘阴影；方向光阴影兼容并存，`stats.shadow*` 聚合两套 Pass；无 scene/core 反向依赖、无公共 WGSL chunk / TS 字符串拼接 |
 | 骨骼蒙皮与关键帧动画（Skeletal Skinning） | scene（新增 `Skeleton.ts`、`Mesh.skin`、`Geometry.hasSkinAttributes` 与 joints/weights 属性）+ animation（`AnimationClip`/`AnimationMixer`/四元数→YXZ）+ loader（skins/animations/JOINTS_0/WEIGHTS_0 解析与权重归一化）+ renderer（`SceneBatcher.skinMatrixStorage` 64B/骨骼、ObjectMatrices 160B+skinParams、`ForwardRenderer` group(3)/vs_skinned pipeline 选择、方向光/聚光灯阴影也蒙皮）+ 四份独立材质与 shadowDepth WGSL 的 `vs_skinned` + `SkinsAnimalTest` Demo + Node/GPU 回归 | 骨骼矩阵由 SceneBatcher 按 Skeleton 去重上传，renderer 只消费 `Mesh.skin` / `Geometry.hasSkinAttributes`；蒙皮顶点直接输出 jointWorld×inverseBind 的世界坐标（不重复乘 Mesh model），direction/spot 阴影共用同一骨骼 storage；`src/animation` 只依赖 scene Node3D，不依赖 renderer/loader；每份 WGSL 独立包含 `vs_skinned`，无公共 chunk / TS 拼接 |
+| Phase 1 应用层与 Demo 拆分 | `src/app/`（main / UI / controls / renderSettings / workerErrorReporting / demoRegistry）+ `src/demos/<DemoName>/` + `tests/architecture.test.ts`；引擎目录不移动 | 应用入口与引擎目录独立；`?demo=` 选择静态 Worker 工厂，默认 `skins-animal`；边界测试禁止 engine import app/demos/ui/controls/main；无渲染行为变化、无新增插件依赖 |
 | L7 真实 GPU 回归 + benchmark（`npm run test:gpu`） | `tests/gpu/`（独立测试目录：runner / scenarios / harness）；场景 import 生产模块，不进入 `src` 构建 | 测试通过公开 API + DOM 驱动，不侵入 core/renderer/scene；headless 浏览器运行真实 GPU 校验，Node 单测仍由 `npm test` 保持快速离线 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。

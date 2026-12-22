@@ -38,7 +38,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
-import { installWorkerErrorReporting } from "../workerErrorReporting";
+import { installWorkerErrorReporting } from "../../app/workerErrorReporting";
 installWorkerErrorReporting("onlyGeometry.work");
 
 let gpu: GPUContext | null = null;

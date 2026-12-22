@@ -17,7 +17,7 @@ import { Geometry } from "../../scene/Geometry";
 import { PBRMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
-import { OrbitControls } from "../../controls/OrbitControls";
+import { OrbitControls } from "../../app/controls/OrbitControls";
 import { GLTFLoader } from "../../loader/GLTFLoader";
 import { Box3, fitModelToSize } from "../../scene/BoundingBox";
 import { Skybox } from "../../scene/Skybox";
@@ -28,13 +28,13 @@ const MODEL_SIZE = 2.2;
 import {
   installWorkerErrorReporting,
   reportWorkerError,
-} from "../workerErrorReporting";
+} from "../../app/workerErrorReporting";
 import {
   applyRenderSettings,
   captureRenderSettings,
   normalizeRenderSettings,
   type RenderSettings,
-} from "../renderSettings";
+} from "../../app/renderSettings";
 installWorkerErrorReporting("pbrTest.worker");
 
 let gpu: GPUContext | null = null;

@@ -47,7 +47,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
-import { installWorkerErrorReporting } from "../workerErrorReporting";
+import { installWorkerErrorReporting } from "../../app/workerErrorReporting";
 installWorkerErrorReporting("onlyNode3DStorage");
 
 let gpu: GPUContext | null = null;

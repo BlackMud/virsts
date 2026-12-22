@@ -2,7 +2,7 @@ import {
   DEFAULT_RENDER_SETTINGS,
   normalizeRenderSettings,
   type RenderSettings,
-} from "../demo/renderSettings";
+} from "../renderSettings";
 
 type NumericSettingKey =
   | "bloomThreshold"

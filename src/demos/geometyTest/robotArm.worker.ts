@@ -6,9 +6,9 @@ import { Geometry } from "../../scene/Geometry";
 import { BasicMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
-import { OrbitControls } from "../../controls/OrbitControls";
+import { OrbitControls } from "../../app/controls/OrbitControls";
 
-import { installWorkerErrorReporting } from "./../workerErrorReporting";
+import { installWorkerErrorReporting } from "../../app/workerErrorReporting";
 installWorkerErrorReporting("robotArm.worker");
 
 let gpu: GPUContext | null = null;

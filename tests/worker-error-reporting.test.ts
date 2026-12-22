@@ -4,7 +4,7 @@ import {
   formatErrorMessage,
   installWorkerErrorReporting,
   reportWorkerError,
-} from "../src/demo/workerErrorReporting.ts";
+} from "../src/app/workerErrorReporting.ts";
 
 test("workerErrorReporting forwards unhandled rejections as app-error messages", () => {
   const scope = globalThis as any;

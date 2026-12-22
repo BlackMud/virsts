@@ -36,7 +36,7 @@ runScenario(async ({ check, data }) => {
   canvas.width = 320;
   canvas.height = 240;
   document.body.appendChild(canvas);
-  await import("../../../src/main.ts");
+  await import("../../../src/app/main.ts");
 
   const fake: any = FakeWorker.instances[0];
   check("main.ts creates Worker and transfers OffscreenCanvas on init", !!fake && fake.messages.some((m: any) => m.message?.type === "init") && fake.messages[0]?.transferCount === 1, fake?.messages?.[0]);

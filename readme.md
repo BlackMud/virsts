@@ -16,10 +16,12 @@ npm run dev
 
 - `npm run build`：执行 `tsc && vite build`，静态产物输出到 `dist/`
 - `npm run preview`：本地预览构建产物
-- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 50 项，无需浏览器 / GPU）
+- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 52 项，无需浏览器 / GPU）
 - `npm run test:gpu`：可选的真实浏览器 GPU 回归（renderer / gltf / hdr / bloom / visual / spot-shadow / skinning / screenshots / ui / benchmark / gpu-timing 十一场景；需要支持 WebGPU 的 Edge/Chrome，可用 `GPU_TEST_BROWSER` 指定浏览器路径；详见 [tests/gpu/README.md](./tests/gpu/README.md)）
 - 交互：左键拖拽旋转、右键拖拽平移、滚轮缩放；右上角按钮或直接拖入 `.glb` 可热替换模型
-- 渲染参数面板：画布右侧可折叠面板，按 **Bloom 后处理 / 色调映射 / 光照 / 阴影 / 渲染选项** 分类；阴影内含平行光/聚光灯阴影开关与 Bias 滑块，实时同步 PBR / GLTF / SkinsAnimalTest Worker 并更新画面，`恢复默认` 一键重置（`src/ui/RenderSettingsPanel.ts` + `src/demo/renderSettings.ts`）
+- 架构边界：`tests/architecture.test.ts` 禁止 core / scene / renderer / loader / animation / shaders / math 导入 app / demos / ui / controls / main
+- Demo 选择：通过 `?demo=skins-animal|pbr|gltf|shadow` 切换（默认 `skins-animal`）；注册表在 `src/app/demoRegistry.ts`，应用入口 `src/app/`，Worker 演示 `src/demos/`；新增 Demo 不再修改 main.ts 的注释开关
+- 渲染参数面板：画布右侧可折叠面板，按 **Bloom 后处理 / 色调映射 / 光照 / 阴影 / 渲染选项** 分类；阴影内含平行光/聚光灯阴影开关与 Bias 滑块，实时同步 PBR / GLTF / SkinsAnimalTest Worker 并更新画面，`恢复默认` 一键重置（`src/app/ui/RenderSettingsPanel.ts` + `src/app/renderSettings.ts`）
 
 ---
 
@@ -27,7 +29,7 @@ npm run dev
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│ 浏览器交互接入层 (src/controls/ & src/ui/ & src/main.ts)                    │
+│ 浏览器交互接入层 (src/app/ & src/demos/)                                    │
 │  - 浏览器入口：文件选择 / 全窗口拖拽 .glb，Transferable 零拷贝热替换         │
 │  - RenderSettingsPanel：右侧可折叠参数面板，滑块/开关实时同步 Worker         │
 │  - OrbitControls：零 DOM 球坐标轨道控制、阻尼惯性、缩放与屏幕空间平移       │
@@ -241,30 +243,30 @@ npm run dev
 
   - 蒙皮与动画：解析 `JOINTS_0` / `WEIGHTS_0`（权重每顶点归一化）、`skins`（joints + 可选 inverseBindMatrices，默认单位阵）并绑定到对应 Mesh；解析 `animations` 的 translation / rotation / scale 通道（LINEAR / STEP；CUBICSPLINE 与 morph weights 跳过）。`getAnimations(root)` 返回该根节点携带的 `AnimationClip[]`；根节点可以用 `fitModelToSize` 包装，动画目标仍为内部的原始关节节点。
 
-### 3. 第三层：模块化前向渲染调度与交互 (`src/renderer/`, `src/controls/`)
+### 3. 第三层：模块化前向渲染调度与交互 (`src/renderer/`, `src/app/`)
 - **三模块解耦渲染管线 (`src/renderer/`)**：
   - **`SceneBatcher.ts`**：集成 **Arvo 18 次乘法快速世界包围盒变换**与主相机 **视锥体剔除（自动统计 `culledCount`）**；按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing）；基于 `worldMatrixVersion` 缓存逆转置法线矩阵，静止物体彻底跳过 `mat4.invert` 求逆运算。透明实例单独收集：按相机视空间深度（局部 AABB 中心经世界矩阵 + viewMatrix 计算）从远到近排序后写入 `modelStorage`，只合并排序后相邻且同 `(Material, Geometry)` 的实例为一批，保证全局混合顺序又不牺牲相邻实例化机会。`objectDataPack` 扩为 160B（追加 `skinParams`：x=skinMatrix offset、y=jointCount），并维护 64B/骨骼的 `skinMatrixStorage`：每帧对每个 Skeleton 去重调用 `updateJointMatrices()` 后追加；包含蒙皮 caster 时 `shadowCastersChanged=true` 强制阴影随动画更新。
   - **`ShadowMapManager.ts`**：独立管理平行光阴影正交相机追踪、`2048×2048` `depth32float` 深度纹理、硬件比较采样器与正面剔除（`cullMode: "front"`）`ShadowPass` 录制。支持**自动拟合**（默认 `autoFit=true`，按所有不透明 caster 的世界 AABB 包围球 + `fitPadding` 计算 `near/far/lightDistance`，并做 texel snapping 防抖）和手动 `setShadowBounds()`；`fitPadding` / `shadowBias` 可配置。`SceneBatcher` 输出 caster 签名（Mesh / `worldMatrixVersion` / Geometry / `Geometry.version`），`ForwardRenderer` 据此做**静态阴影缓存**：仅光源方向、target、配置、caster 集合/变换/几何数据变化时重绘 Shadow Pass，主相机移动、材质颜色、instanceColor、透明物体移动等不触发阴影重算。阴影 Pass 只使用 position-only 顶点布局（`Geometry.getPositionVertexBufferLayouts()` / `bindPosition()`），只绑定 position 与 index，并缓存上一管线与每 Pass 绑定状态。
   - **`SpotShadowMapManager.ts`**：主聚光灯（`spotLights[0]`）的独立透视阴影：`1024×1024` `depth32float` 深度图、比较采样器、`PerspectiveCamera`（`fov = 2 × outerAngle`、aspect 1）、独立 lightVP UBO 与 position-only 阴影管线。`near`（默认 0.1）/`far`（默认 40）/`shadowBias`（默认 0.15）可配，支持 `enabled`；与方向光同样的 caster 签名缓存 - 主 spot 的位置/方向/外角/near-far-bias 或任何 caster 变化时重绘，静态帧复用。`ForwardRenderer.spotShadowEnabled` 默认 `true`（无 spot 时不产生 Pass）；方向光与主聚光灯阴影可同时运行，`stats.shadow*` 为两套阴影 Pass 合计。
   - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass（方向光，可选）-> SpotShadowMap Pass（主聚光灯，可选）-> HDR MainPass（不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批）-> BloomPass（默认 3 个全屏 Pass）-> TonemapPass 输出 Pass`；`destroy()` 释放 Frame/灯光缓冲、阴影资源、天空盒、fallback 环境纹理、HDR 颜色目标、Bloom 目标与 Tonemap 资源。`clearColor` 为线性 HDR 清屏色（默认值近似保持改造前 sRGB 背景观感），Tonemap Pass 使用独立 `tonemap.wgsl` + 线性过滤 sampler 做 ACES Filmic + sRGB OETF，并透传 alpha。Tonemap 前可按 `exposure`（默认 1.0）缩放 HDR+Bloom；Bloom 可配置：`bloomEnabled`（默认 true）、`bloomThreshold`（默认 1.0，HDR luminance）、`bloomStrength`（默认 0.35）、`bloomRadius`（默认 1.0，半分辨率 texel 倍率）；`bloomEnabled=false` 或 strength≤0 时跳过 3 个 Bloom Pass。主聚光灯阴影由 `spotShadowEnabled`（默认 true）与 `spotShadowManager.near/far/shadowBias` 控制，`spotLights[0]` 为主阴影光源；与方向光阴影可同时运行，`stats.shadowDrawCalls` 等为两套阴影 Pass 合计。不透明批次按实际 pipeline → Geometry → 材质 BindGroup 稳定排序（`sortOpaqueBatches` 默认开启，透明批次仍按深度排序）；主 Pass 通过 `GeometryBindCache` 跳过本 Pass 中重复的 `setVertexBuffer` / `setIndexBuffer`。`renderer.stats`（只读，每帧复用同一对象）提供 `opaqueBatches` / `transparentBatches` / `shadowBatches`、主 / 阴影 / 合计的 draw、vertex bind、index bind、pipeline switch、`materialBindSwitches`、`postProcessDrawCalls`，以及 `cpuRenderMs` / `cpuEncodeMs`（CPU 墙钟）。`drawCalls` 仅统计主 + 阴影场景 draw，后处理 draw 单独计入 `postProcessDrawCalls`（默认 Bloom 开启时 4 = 3 个 Bloom Pass + Tonemap；关闭时 1）。可选 GPU 计时：`renderer.gpuTimingSupported` 查询设备支持；`renderer.enableGpuTiming()` 启用后，每帧 `render()` 自动写入 timestamp，`await renderer.readGpuTiming()` 返回 `{ shadow?, main, bloom?, tonemap }` 各 Pass GPU 毫秒（需先以 `GPUContext.create(..., { enableTimestampQuery: true })` 请求 `timestamp-query`；`GpuTimestampProfiler` 负责 query set / resolve / map readback）。蒙皮路径：`SceneBatcher` 在 `scene.updateWorldMatrix` 后上传 `skinMatrixStorage`（按 Skeleton 去重）并每帧强制有蒙皮 caster 时刷新阴影；`ForwardRenderer` 在 main pass `setBindGroup(3, skinMatrixStorage.group)`、按 Geometry.hasSkinAttributes 选 `vs_skinned` pipeline，方向光/聚光灯 Shadow Manager 也把蒙皮顶点用于深度通道。
-- **轨道相机控制器与浏览器文件接入 (`OrbitControls.ts`, `src/main.ts`)**：
+- **轨道相机控制器与浏览器文件接入 (`src/app/controls/OrbitControls.ts`, `src/app/main.ts`)**：
   - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；`update(dt = 1/60)` 用 `alpha = 1 - exp(-lambda * dt)` 做帧率无关阻尼（`dampingFactor` 是 60Hz 参考比例，`dt` 内部 clamp 到 0.1s），旋转/缩放/平移收敛后不再每帧 `setPosition + lookAt` 标脏相机；构造时若相机已 lookAt 会采用其当前目标，`syncFromCamera()` 仍支持手动 target 反推。四个 demo 的 rAF 循环都传入实际 dt。浏览器端支持文件选择与全窗口拖拽 `.glb`，通过 `Transferable` 零拷贝移交 Worker 热替换并安全回收旧显存；`pointerup` / `pointercancel` / `lostpointercapture` / 窗口失焦都会统一复位拖拽指针，文件读取与发送失败通过轻量 toast 提示。Worker 注册 `error` / `messageerror` 监听，demo worker 通过 `installWorkerErrorReporting()` 把未处理的 Promise rejection 和 `glb-load` 失败以 `{type:"app-error", source, message}` 发到主线程显示 toast（`workerErrorReporting.ts`）。
-- **骨骼蒙皮 / 关键帧动画 Demo (`src/demo/SkinsAnimalTest/SkinsAnimalTest.worker.ts`)**：
-  - 当前 `src/main.ts` 默认入口。Fox（24 关节，Survey/Walk/Run 三段 LINEAR 动画，按 Run→Walk→Survey 自动循环）与 CesiumMan（19 关节，translation/rotation/scale 通道）由 PBR `vs_skinned` 在 GPU 上做 4 骨骼蒙皮；两者在 Lambert 地面上由方向光与舞台 SpotLight 实时投出蒙皮阴影（阴影 Pass 也读取同一骨骼 storage），并支持 OrbitControls、resize、错误上报与渲染参数面板。
+- **骨骼蒙皮 / 关键帧动画 Demo (`src/demos/SkinsAnimalTest/SkinsAnimalTest.worker.ts`)**：
+  - `src/app/main.ts` 的默认入口（`?demo=skins-animal`）。Fox（24 关节，Survey/Walk/Run 三段 LINEAR 动画，按 Run→Walk→Survey 自动循环）与 CesiumMan（19 关节，translation/rotation/scale 通道）由 PBR `vs_skinned` 在 GPU 上做 4 骨骼蒙皮；两者在 Lambert 地面上由方向光与舞台 SpotLight 实时投出蒙皮阴影（阴影 Pass 也读取同一骨骼 storage），并支持 OrbitControls、resize、错误上报与渲染参数面板。
   - 模型来自 Khronos glTF-Sample-Assets：`Fox.glb`（PixelMannen CC0；tomkranis / @AsoboStudio / @scurest CC-BY 4.0）与 `CesiumMan.glb`（Cesium CC-BY 4.0）；本地文件位于 `public/models/`。
-- **PBR 贴图接入验证 Demo (`src/demo/pbrTest/pbrTest.worker.ts`)**：
-  - 默认 PBR 工厂加载 `DamagedHelmet.glb`（五类贴图全部生效），并展示一排不同金属度 / 粗糙度的 PBR 对照球；把 `src/main.ts` 的 worker URL 切回 PBR 即可查看。
-- **GLTF 舞台聚光灯阴影 Demo (`src/demo/gltTest/gltfTest.worker.ts`)**：
-  - 5 个头盔克隆沿 X 轴排列并持续旋转，后上方暖白 `SpotLight` 通过 `SpotShadowMapManager` 投射实时透视阴影；阴影随头盔旋转逐帧更新，可用面板“启用聚光灯阴影”开关与“深度偏移 Bias”实时调整（把 `src/main.ts` 的 worker URL 切到 gltfTest 即可查看）。
-- **独立 SpotLight 阴影测试 Demo (`src/demo/shadowTest/SpotLitghtShadow.woker.ts`)**：
-  - 不加载外部模型：Lambert 地板 + PBR 旋转方块 + Phong 蓝球 / Lambert 绿球 / PBR 后场小方块，由一盏缓慢左右扫动的主聚光灯照明并投射 3×3 PCF 透视阴影，物体持续运动让阴影实时变化；支持 OrbitControls、resize、错误上报与渲染参数面板（把 `src/main.ts` 的 worker URL 切到该文件即可查看；当前默认入口是 SkinsAnimalTest Demo）。
+- **PBR 贴图接入验证 Demo (`src/demos/pbrTest/pbrTest.worker.ts`)**：
+  - 默认 PBR 工厂加载 `DamagedHelmet.glb`（五类贴图全部生效），并展示一排不同金属度 / 粗糙度的 PBR 对照球；通过 `?demo=pbr` 查看。
+- **GLTF 舞台聚光灯阴影 Demo (`src/demos/gltTest/gltfTest.worker.ts`)**：
+  - 5 个头盔克隆沿 X 轴排列并持续旋转，后上方暖白 `SpotLight` 通过 `SpotShadowMapManager` 投射实时透视阴影；阴影随头盔旋转逐帧更新，可用面板“启用聚光灯阴影”开关与“深度偏移 Bias”实时调整（通过 `?demo=gltf` 查看）。
+- **独立 SpotLight 阴影测试 Demo (`src/demos/shadowTest/SpotLitghtShadow.woker.ts`)**：
+  - 不加载外部模型：Lambert 地板 + PBR 旋转方块 + Phong 蓝球 / Lambert 绿球 / PBR 后场小方块，由一盏缓慢左右扫动的主聚光灯照明并投射 3×3 PCF 透视阴影，物体持续运动让阴影实时变化；支持 OrbitControls、resize、错误上报与渲染参数面板（通过 `?demo=shadow` 查看；默认入口是 SkinsAnimalTest Demo）。
 
 ---
 
 ## 🚀 下阶段开发计划 (Roadmap)
 
 ### 阶段一：动态骨骼与关键帧动画
-- [x] **骨骼蒙皮动画 (`Skeletal Skinning`)**：`Skeleton` + `AnimationMixer` + `GLTFLoader`（skins / animations / JOINTS_0 / WEIGHTS_0）；`SceneBatcher` 的 64B/骨骼 `DynamicStorageBuffer` + ObjectMatrices `skinParams`；Basic/Lambert/Phong/PBR 四份独立 WGSL 的 `vs_skinned` 做 4 骨骼加权蒙皮，蒙皮位置/法线同时接入方向光与聚光灯阴影；`SkinsAnimalTest` Demo 已作为 `main.ts` 默认入口。
+- [x] **骨骼蒙皮动画 (`Skeletal Skinning`)**：`Skeleton` + `AnimationMixer` + `GLTFLoader`（skins / animations / JOINTS_0 / WEIGHTS_0）；`SceneBatcher` 的 64B/骨骼 `DynamicStorageBuffer` + ObjectMatrices `skinParams`；Basic/Lambert/Phong/PBR 四份独立 WGSL 的 `vs_skinned` 做 4 骨骼加权蒙皮，蒙皮位置/法线同时接入方向光与聚光灯阴影；`SkinsAnimalTest` Demo 已作为 `src/app/main.ts` 默认入口。
 
 ### 阶段二：光影进阶与后处理管线
 - [x] **聚光灯实时阴影 (`SpotLight Shadow Mapping`)**：独立 `SpotShadowMapManager` 为主聚光灯 `spotLights[0]` 生成 `1024×1024` 透视深度图（fov = 2×outerAngle），三份受光材质使用独立深度图/采样器 3×3 PCF、可配 near/far/bias 与开关，已接入渲染参数面板及 `gltfTest` 舞台聚光灯 Demo。

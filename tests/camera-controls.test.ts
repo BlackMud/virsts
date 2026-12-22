@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PerspectiveCamera } from "../src/scene/Camera.ts";
-import { OrbitControls } from "../src/controls/OrbitControls.ts";
+import { OrbitControls } from "../src/app/controls/OrbitControls.ts";
 
 const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) <= eps;
 

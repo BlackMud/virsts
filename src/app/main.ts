@@ -1,27 +1,13 @@
 import { RenderSettingsPanel } from "./ui/RenderSettingsPanel";
+import { createDemoWorker, resolveDemo } from "./demoRegistry";
 
 const canvas = document.querySelector<HTMLCanvasElement>("canvas.webgpu");
 if (!canvas) throw new Error("未找到 canvas.webgpu");
 const offscreen = canvas.transferControlToOffscreen();
 
-//创建一个worker，并指定worker执行代码的入口
-const worker = new Worker(
-  //new URL("./demo/pureCoreCube.worker.ts", import.meta.url),
-  //ndcVisualizer.worker.ts
-  // new URL("./demo/ndcTest.worker.ts", import.meta.url),
-  // new URL(
-  //   "./demo/cameraOrbitTest/onlyOrbitControls.worker.ts",
-  // new URL("./demo/geometyTest/onlyGeometry.work.ts", import.meta.url),
-  // new URL("./demo/Node3dTest/onlyNode3D.worker.ts", import.meta.url),
-  // new URL("./demo/sceneTest.worker.ts", import.meta.url),
-  // new URL("./demo/gltTest/gltfTest.worker.ts", import.meta.url),
-  // new URL("./demo/shadowTest/SpotLitghtShadow.woker.ts", import.meta.url),
-  new URL("./demo/SkinsAnimalTest/SkinsAnimalTest.worker.ts", import.meta.url),
-  // new URL("./demo/pbrTest/pbrTest.worker.ts", import.meta.url),
-  {
-    type: "module",
-  },
-);
+// 通过 ?demo=skins-animal|pbr|gltf|shadow 选择 Demo；默认 SkinsAnimalTest。
+const demo = resolveDemo(new URLSearchParams(window.location.search).get("demo"));
+const worker = createDemoWorker(demo);
 
 const renderSettingsPanel = new RenderSettingsPanel();
 renderSettingsPanel.onChange((settings) => {
