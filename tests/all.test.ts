@@ -14,3 +14,4 @@ import "./material-specialization.test.ts";
 import "./render-target.test.ts";
 import "./render-settings.test.ts";
 import "./spot-shadow.test.ts";
+import "./skinning.test.ts";

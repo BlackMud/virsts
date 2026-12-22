@@ -16,10 +16,10 @@ npm run dev
 
 - `npm run build`：执行 `tsc && vite build`，静态产物输出到 `dist/`
 - `npm run preview`：本地预览构建产物
-- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 45 项，无需浏览器 / GPU）
-- `npm run test:gpu`：可选的真实浏览器 GPU 回归（renderer / gltf / hdr / bloom / visual / spot-shadow / screenshots / ui / benchmark / gpu-timing 十场景；需要支持 WebGPU 的 Edge/Chrome，可用 `GPU_TEST_BROWSER` 指定浏览器路径；详见 [tests/gpu/README.md](./tests/gpu/README.md)）
+- `npm test`：先对 `tests/` 做类型检查，再运行 Node 自动化回归（`node:test` + esbuild 处理 `.wgsl?raw`，当前 50 项，无需浏览器 / GPU）
+- `npm run test:gpu`：可选的真实浏览器 GPU 回归（renderer / gltf / hdr / bloom / visual / spot-shadow / skinning / screenshots / ui / benchmark / gpu-timing 十一场景；需要支持 WebGPU 的 Edge/Chrome，可用 `GPU_TEST_BROWSER` 指定浏览器路径；详见 [tests/gpu/README.md](./tests/gpu/README.md)）
 - 交互：左键拖拽旋转、右键拖拽平移、滚轮缩放；右上角按钮或直接拖入 `.glb` 可热替换模型
-- 渲染参数面板：画布右侧可折叠面板，按 **Bloom 后处理 / 色调映射 / 光照 / 阴影 / 渲染选项** 分类；阴影内含平行光/聚光灯阴影开关与 Bias 滑块，实时同步 PBR / GLTF Worker 并更新画面，`恢复默认` 一键重置（`src/ui/RenderSettingsPanel.ts` + `src/demo/renderSettings.ts`）
+- 渲染参数面板：画布右侧可折叠面板，按 **Bloom 后处理 / 色调映射 / 光照 / 阴影 / 渲染选项** 分类；阴影内含平行光/聚光灯阴影开关与 Bias 滑块，实时同步 PBR / GLTF / SkinsAnimalTest Worker 并更新画面，`恢复默认` 一键重置（`src/ui/RenderSettingsPanel.ts` + `src/demo/renderSettings.ts`）
 
 ---
 
@@ -38,10 +38,11 @@ npm run dev
 │  - SpotShadowMapManager：主聚光灯透视深度图、缓存与实时 PCF 软阴影           │
 │  - SceneBatcher：视锥体剔除、自动实例化合批与法线逆转置矩阵版本缓存         │
 ├────────────────────────────────────────────────────────────────────────────┤
-│ 第 2 层：场景图、PBR 材质与资产层 (src/scene/, src/shaders/, src/loader/)   │
+│ 第 2 层：场景图、PBR 材质与资产层 (src/scene/, src/animation/, src/shaders/, src/loader/)│
 │  - Node3D & Mesh：双层脏矩阵缓存 (local/worldDirty) 与去重资源释放 dispose()│
 │  - Camera & Frustum：透视/正交相机与 WebGPU [0, 1] 六平面视锥体剔除器       │
 │  - Geometry & BoundingBox：SoA 顶点管理、AABB 缓存与一键自动居中归一化       │
+│  - Skeleton & AnimationMixer：joints×inverseBind、LINEAR/STEP 关键帧与 slerp │
 │  - Material & Shaders：独立 .wgsl 着色器、PBR + IBL 环境反射/Phong/Lambert  │
 │  - Skybox：全屏逆投影立方体天空盒与多级 Mipmap 程序化大气生成               │
 │  - Light：平行光 (Directional)、动态点光源 (Point) 与聚光灯 (Spot)           │
@@ -116,13 +117,19 @@ npm run dev
 │    • @binding(10) GPUSampler: occlusionMap 自身采样器                         │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ @group(2) ：【物体实例变换频段】— 每帧合批上传 1 次，按 instanceIdx 索引读取   │
-│  • @binding(0) DynamicStorageBuffer (144 Bytes / 物体):                      │
+│  • @binding(0) DynamicStorageBuffer (160 Bytes / 物体):                      │
 │      - [0..15]  model (mat4x4<f32>, 64B): 物体世界变换矩阵                    │
 │      - [16..31] normalMatrix (mat4x4<f32>, 64B): 模型矩阵逆转置矩阵           │
+│      - [32..35] instanceColor (vec4<f32>, 16B): 实例颜色乘数                   │
+│      - [36..39] skinParams (vec4<f32>, 16B): x=skinMatrix offset, y=jointCount│
+├──────────────────────────────────────────────────────────────────────────────┤
+│ @group(3) ：【蒙皮骨骼频段】— 当前帧所有 Skeleton 的蒙皮矩阵                   │
+│  • @binding(0) DynamicStorageBuffer (64 Bytes / 骨骼):                       │
+│      - jointMatrix = joint.worldMatrix × inverseBindMatrix (mat4x4<f32>)     │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-> `@group(2)` 每个实例 **144 Bytes**：`model` 64B + `normalMatrix` 64B + `instanceColor` 16B（`vec4<f32>` 实例颜色乘数，默认 `1,1,1,1`）。
+> `@group(2)` 每个实例 **160 Bytes**：`model` 64B + `normalMatrix` 64B + `instanceColor` 16B + `skinParams` 16B；`@group(3)` 的 `skinMatrixStorage` 每骨骼 64B，由 `Skeleton.updateJointMatrices()` 按 `joint.worldMatrix × inverseBindMatrix` 计算，`SceneBatcher` 每帧按 Skeleton 去重上传（`scene.updateWorldMatrix` 之后）。
 
 ---
 
@@ -160,15 +167,15 @@ npm run dev
 
 每帧渲染时，`ForwardRenderer` 依次编码执行最多八个独立的渲染通道（方向光 Shadow Pass 与主聚光灯 SpotShadowMap Pass 各自命中缓存时跳过；默认 Bloom 开启时包含 Extract + 两次模糊），最大程度复用已上传的缓冲区：
 
-| 渲染通道 | 颜色附件 | 深度附件 | `@group(0)` 绑定 | `@group(1)` 绑定 | `@group(2)` 绑定 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Pass 1a: `ShadowPass`（方向光）** | 无 (`[]`) | `shadowDepthView` (`depth32float`) | `shadowLightUBO` (64B `lightViewProj`) | 直接复用 `modelStorage` (144B/物体) | 未使用 |
-| **Pass 1b: `SpotShadowMap Pass`（主聚光灯）** | 无 (`[]`) | `spotShadowManager.depthView` (`depth32float`) | `spotShadowLightUBO` (64B `lightViewProj`) | 直接复用 `modelStorage` (144B/物体) | 未使用 |
-| **Pass 2: `MainPass`** | `hdrTarget.view` (`rgba16float`) | `gpu.depthTextureView` (`depth24plus`) | `frameUBO` (68 floats) + `pointLightStorage` + `shadowDepthView`/`shadowSampler` (2/3) + `spotLightStorage` (4) + `envMap`/`envSampler` (5/6) + `spotShadowDepthView`/`spotShadowSampler` (7/8) | 当前合批材质的 `BindGroup` | `modelStorage` (144B/物体：model + normalMatrix + instanceColor) |
-| **Pass 3: `Bloom Extract Pass`** | `bloomTarget.view`（半分辨率 `rgba16float`） | 无 | `sceneColor` (binding 0) + `linearSampler` (binding 1) + `Bloom Extract Settings` UBO (binding 2) | 未使用 | 未使用 |
-| **Pass 4: `Bloom Blur Horizontal Pass`** | `bloomTempTarget.view`（半分辨率 `rgba16float`） | 无 | `bloomTarget.view` (binding 0) + `linearSampler` (binding 1) + `Bloom Horizontal Settings` UBO (binding 2) | 未使用 | 未使用 |
-| **Pass 5: `Bloom Blur Vertical Pass`** | `bloomTarget.view`（半分辨率 `rgba16float`） | 无 | `bloomTempTarget.view` (binding 0) + `linearSampler` (binding 1) + `Bloom Vertical Settings` UBO (binding 2) | 未使用 | 未使用 |
-| **Pass 6: `TonemapPass`** | `currentColorView`（canvas 格式） | 无 | `hdrColor` texture (binding 0) + `hdrSampler` (binding 1) + `bloomColor` texture (binding 2) + `Tonemap Settings` UBO (binding 3: x=bloomStrength, y=exposure) | 未使用 | 未使用 |
+| 渲染通道 | 颜色附件 | 深度附件 | `@group(0)` 绑定 | `@group(1)` 绑定 | `@group(2)` 绑定 | `@group(3)` 绑定 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Pass 1a: `ShadowPass`（方向光）** | 无 (`[]`) | `shadowDepthView` (`depth32float`) | `shadowLightUBO` (64B `lightViewProj`) | `modelStorage` (160B/物体，含 skinParams) | `skinMatrixStorage` (64B/骨骼) | 未使用 |
+| **Pass 1b: `SpotShadowMap Pass`（主聚光灯）** | 无 (`[]`) | `spotShadowManager.depthView` (`depth32float`) | `spotShadowLightUBO` (64B `lightViewProj`) | `modelStorage` (160B/物体) | `skinMatrixStorage` (64B/骨骼) | 未使用 |
+| **Pass 2: `MainPass`** | `hdrTarget.view` (`rgba16float`) | `gpu.depthTextureView` (`depth24plus`) | `frameUBO` (68 floats) + `pointLightStorage` + `shadowDepthView`/`shadowSampler` (2/3) + `spotLightStorage` (4) + `envMap`/`envSampler` (5/6) + `spotShadowDepthView`/`spotShadowSampler` (7/8) | 当前合批材质的 `BindGroup` | `modelStorage` (160B/物体：model + normalMatrix + instanceColor + skinParams) | `skinMatrixStorage` (64B/骨骼；`vs_skinned` / 蒙皮阴影读取) |
+| **Pass 3: `Bloom Extract Pass`** | `bloomTarget.view`（半分辨率 `rgba16float`） | 无 | `sceneColor` (binding 0) + `linearSampler` (binding 1) + `Bloom Extract Settings` UBO (binding 2) | 未使用 | 未使用 | 未使用 |
+| **Pass 4: `Bloom Blur Horizontal Pass`** | `bloomTempTarget.view`（半分辨率 `rgba16float`） | 无 | `bloomTarget.view` (binding 0) + `linearSampler` (binding 1) + `Bloom Horizontal Settings` UBO (binding 2) | 未使用 | 未使用 | 未使用 |
+| **Pass 5: `Bloom Blur Vertical Pass`** | `bloomTarget.view`（半分辨率 `rgba16float`） | 无 | `bloomTempTarget.view` (binding 0) + `linearSampler` (binding 1) + `Bloom Vertical Settings` UBO (binding 2) | 未使用 | 未使用 | 未使用 |
+| **Pass 6: `TonemapPass`** | `currentColorView`（canvas 格式） | 无 | `hdrColor` texture (binding 0) + `hdrSampler` (binding 1) + `bloomColor` texture (binding 2) + `Tonemap Settings` UBO (binding 3: x=bloomStrength, y=exposure) | 未使用 | 未使用 | 未使用 |
 
 ---
 
@@ -211,9 +218,12 @@ npm run dev
   - **`PerspectiveCamera` & `OrthographicCamera`**：支持 `lookAt` 目标追踪与纯逆矩阵自由漫游，适配 WebGPU `[0, 1]` 深度范围；复用缓存 `eye: Vec3` 不再每帧新建。`PerspectiveCamera.updateCameraMatrices()` 以 `worldMatrixVersion + lookAt 模式 + projectionVersion` 缓存 view/VP，稳态直接跳过重算；`getLookAtTarget(out?)` / `isLookAtActive` 供控制器读取初始 lookAt 目标。
   - **`Frustum`**：实现 Gribb-Hartmann 六平面提取算法（精准适配 WebGPU 近平面 `Z >= 0`），提供基于 AABB 投影半径的 zero-GC 视锥体相交检测 (`intersectsBox`)。
 - **多槽位几何体与包围盒 (`Geometry.ts` & `BoundingBox.ts`)**：
-  - 采用 SoA（分缓冲存储）模式，自动映射标准着色器端口（`position`、`normal`、`uv`），惰性计算并缓存局部空间 AABB 包围盒 (`boundingBox`)；内部用一次标量 min/max 扫描 `positionData`，不再逐顶点 `.at()` / `expandByPoint`。
+  - 采用 SoA（分缓冲存储）模式，自动映射标准着色器端口（`position`、`normal`、`uv`，以及蒙皮 `joints`/`weights` vec4 到 location 4/5），惰性计算并缓存局部空间 AABB 包围盒 (`boundingBox`)；内部用一次标量 min/max 扫描 `positionData`，不再逐顶点 `.at()` / `expandByPoint`。
   - 动态形变可调用 `updateAttribute(name, data)` 原地写入 GPU 缓冲：数据字节数必须与现有缓冲一致；仅更新 `position` 会同步 CPU 侧位置数据并失效 AABB 缓存，其它属性更新不再误清包围盒。`setAttribute` 在修改任何状态前校验 `itemSize` 为 1–4 整数、`data.length` 可整除、且与已有属性顶点数一致；`setIndex` 校验最大索引 < 顶点数；`VertexBuffer` 校验 stride 为正的 4 的倍数且数据字节数可整除，保证 `vertexCount` 为整数。
   - 实现轴对齐包围盒 `Box3`，支持计算多层级模型的几何中心与三轴跨度，并提供 `fitModelToSize` 一键居中并归一化缩放外部模型。`Box3.setFromObject(root, precise=false)` 默认对每个 Mesh 的缓存局部 AABB 做 8 角点相对变换（快速、保守），只有传 `precise=true` 才回退逐顶点紧致 AABB；`fitModelToSize(model, targetSize, precise=false)` 透传该选项。注意 `fitModelToSize` 会覆盖 model 根节点原有 position / scale（子节点变换保留）。
+- **骨骼与关键帧动画 (`src/scene/Skeleton.ts`, `src/animation/Animation.ts`)**：
+  - `Skeleton` 持有 joints、`inverseBindMatrices` 与 `jointMatrices`；`updateJointMatrices()` 计算 `joint.worldMatrix × inverseBind`（蒙皮顶点的世界空间矩阵）；`Mesh.skin` 引用对应 Skeleton，clone 时保留同一 Skeleton。
+  - `AnimationMixer` 播放 `AnimationClip`：translation/scale 的 LINEAR 线性插值、rotation 四元数 slerp、STEP 阶梯保持；quaternion 经 `quaternionToEulerYXZ` 写入 Node3D 的 YXZ 欧拉角；`play` / `pause` / `resume` / `stop` / `setTime` / `setSpeed` / `update` 完整循环；CUBICSPLINE 暂不支持（加载器跳过）。
 - **面向对象材质体系与独立 WGSL 着色器 (`Material.ts` & `src/shaders/*.wgsl`)**：
   - 采用模板方法模式抽象出 `Material` 基类，统一封装颜色、贴图、UBO/BindGroup 缓存与资源销毁；采用 `uniformDirty` / `bindGroupDirty` 分级脏标记（改颜色 / 标量只重传 UBO，换贴图才重建绑定组）；着色器全部抽离为独立原生 `.wgsl` 文件并通过 Vite `?raw` 静态导入（零 `#include` 预处理，VS Code 原生零红线提示）。
   - 实现 **`BasicMaterial`**（无光照）、**`LambertMaterial`**（漫反射）、**`PhongMaterial`**（Blinn-Phong 高光）以及 **`PBRMaterial`**（Cook-Torrance 微表面物理渲染，支持 GGX 法线分布、Smith 几何遮蔽、Schlick 菲涅尔反射、偏导数免切线法线凹凸贴图 `normalMap`、金属粗糙度贴图、自发光贴图、遮蔽贴图 `occlusionMap`、**基于天空盒 Mipmap 的近似 IBL 环境光照**（按粗糙度做 mip 级反射模糊 + 标量 `envBRDF` 近似，无预卷积 / 无 BRDF LUT）。材质输出线性 HDR，由 TonemapPass 统一 ACES Filmic + sRGB 编码）。
@@ -222,33 +232,39 @@ npm run dev
   - 统一线性颜色工作流：GLTF 的 `baseColor` / `emissive` 贴图用 `rgba8unorm-srgb` 创建（GPU 采样自动 sRGB→线性解码），`normal` / `metallicRoughness` / `occlusion` 保持线性 `rgba8unorm`；贴图缓存 key 包含 image 索引 + 目标格式 + glTF sampler 配置。Lambert / Phong / PBR 与 Basic / Skybox 均输出线性 HDR：主 Pass 渲染到 `rgba16float` 离屏 `RenderTarget`，透明混合在线性 HDR 空间完成；主 Pass 结束后，默认开启的 `BloomPass` 对 HDR 做半分辨率亮部提取 + 水平/垂直 9-tap Gaussian 模糊（独立 `bloomExtract.wgsl` / `bloomBlur.wgsl`），`TonemapPass` 再用独立的 `tonemap.wgsl` 在 ACES 前叠加 Bloom 并做 ACES Filmic → sRGB OETF 输出到 canvas（`bloomEnabled=false` 时完全跳过 Bloom Pass）。按用户约束，每个材质 WGSL 文件保持独立（不抽公共 WGSL chunk、不做 TS 字符串拼接）；ACES/sRGB 函数只存在于后处理 shader。Skybox 立方体纹理为 `rgba8unorm-srgb`，PBR IBL 采样自动线性化。四个材质 shader 均以独立文件内的 WGSL `override hasBaseMap`（PBR 另有 `hasMetallicRoughnessMap` / `hasNormalMap` / `hasEmissiveMap` / `hasOcclusionMap`）做编译期特化：`Material.getPipelineFeatureKey()` / `getPipelineConstants()` 给 `ForwardRenderer` 选变体，`PipelineCache.fragmentConstants` 传入创建管线；无贴图时跳过对应 `textureSample` / TBN `dpdx/dpdy` 分支，走与 1×1 兜底等价的数学默认值（无 baseMap：baseColor；无 MR：factor；无 normal：几何法线；无 emissive：emissiveFactor；无 occlusion：1）。不拼 WGSL 字符串，不抽公共 chunk。
   - Alpha 测试：Basic / Lambert / Phong / PBR 的材质 UBO 末尾都有 `alphaParams`（`x = alphaCutoff`），每份独立 WGSL 各自在 `alphaCutoff > 0 && alpha < alphaCutoff` 时 `discard`；GLTF `alphaMode=MASK` 默认 cutoff 0.5，`BLEND` 仍设 `transparent=true` 并关闭 depthWrite。
 - 全面接入**法线逆转置矩阵 (`NormalMatrix`)** 与统一控制流 **3×3 PCF 软阴影采样 (`calcShadow`)**；平行光 PCF 的 `texelSize` 与按光源深度范围归一化的 `bias` 由 Frame UBO（`spotLightCountAndFlags.z/.w`）传入，三份材质 shader 各自独立读取并同步维护（不抽公共 WGSL chunk）。主聚光灯另用 `spotLightViewProj` + `spotShadowParams` 与 binding 7/8 的独立 1024² 深度图做同样的 3×3 PCF，仅作用于 `spotLights[0]`。
+- **GPU 4 骨骼蒙皮 (`vs_skinned`)**：Basic / Lambert / Phong / PBR 四份独立 WGSL 各自提供 `vs_main` 与 `vs_skinned` 两个顶点入口；`vs_skinned` 读取 `@location(4) joints` / `@location(5) weights`（vec4 float32），按 `Σ weight_i × skinMatrices[skinOffset + joint_i]` 蒙皮位置与法线（`jointWorld × inverseBind` 直接得到世界空间）；renderer 按 `Geometry.hasSkinAttributes` 选择顶点入口与独立 pipeline variant。loader 负责权重归一化。
 - **360° 立方体天空盒 (`Skybox.ts` & `src/shaders/skybox.wgsl`)**：
   - 采用零 `VertexBuffer` 全屏大三角形 + 剥离平移的逆视图投影矩阵，输出深度 `1.0` 配合 `less-equal` 深度测试实现 Early-Z 零算力浪费渲染；支持 6 图加载与带多级模糊 Mipmap 的程序化大气生成。`Skybox.fromUrls` 的 6 图模式只创建 base level（不生成 mip），粗糙度反射不会模糊；多级 mip 仅程序化天空生成。
 - **多类型光源与模型加载 (`Light.ts` & `GLTFLoader.ts`)**：
   - 支持 `DirectionalLight`（平行光）、`PointLight`（点光源）与 `SpotLight`（内外张角聚光灯）。
   - 零依赖解析 `.glb` 二进制文件，还原节点树、几何体及完整 PBR 贴图集（`baseColor` / `metallicRoughness` / `normal` / `emissive` / `occlusion` 五类贴图与 `metallic` / `roughness` / `normalScale` / `emissiveFactor` / `occlusionStrength` 因子）；非 Unlit 材质默认由 `PBRMaterial` 渲染。加载前先遍历当前 `scene` 的可达节点，只构建可达 mesh、只为可达 material 解码上传贴图，不可达资源不会创建 GPU 对象。贴图支持 `image.bufferView` 与 `image.uri`（data URI / 相对或绝对外部 URL，`load(url)` 以 GLB URL 解析相对路径）；每个唯一 source 并发解码一次，`textures[i].sampler` 的 mag/min/mipmap/wrap 映射为 `GPUSamplerDescriptor`（无 Mipmap 的 minFilter 不生成 mip），同图不同 sampler 分别缓存 Texture2D。支持 `alphaMode=MASK` + `alphaCutoff`、`BLEND`、`KHR_materials_emissive_strength`。加载失败会释放已创建纹理/几何体/内置材质并关闭 bitmap；`parseGLB` 长度、chunk header、chunkLength 越界均抛可读错误。尚未支持 `KHR_texture_transform`、Draco / Meshopt / KTX2 压缩。节点同时支持 `translation/rotation/scale` 与 `node.matrix`：matrix 会分解为 TRS（含负行列式镜像符号处理与零缩放退化保护），旋转经四元数转换为 YXZ 欧拉角写回 `Node3D`。Accessor 按 `componentType`（BYTE / UNSIGNED_BYTE / SHORT / UNSIGNED_SHORT / UNSIGNED_INT / FLOAT）读取，支持 `normalized` 归一化、interleaved `byteStride` 与 `sparse` 覆盖。
 
+  - 蒙皮与动画：解析 `JOINTS_0` / `WEIGHTS_0`（权重每顶点归一化）、`skins`（joints + 可选 inverseBindMatrices，默认单位阵）并绑定到对应 Mesh；解析 `animations` 的 translation / rotation / scale 通道（LINEAR / STEP；CUBICSPLINE 与 morph weights 跳过）。`getAnimations(root)` 返回该根节点携带的 `AnimationClip[]`；根节点可以用 `fitModelToSize` 包装，动画目标仍为内部的原始关节节点。
+
 ### 3. 第三层：模块化前向渲染调度与交互 (`src/renderer/`, `src/controls/`)
 - **三模块解耦渲染管线 (`src/renderer/`)**：
-  - **`SceneBatcher.ts`**：集成 **Arvo 18 次乘法快速世界包围盒变换**与主相机 **视锥体剔除（自动统计 `culledCount`）**；按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing）；基于 `worldMatrixVersion` 缓存逆转置法线矩阵，静止物体彻底跳过 `mat4.invert` 求逆运算。透明实例单独收集：按相机视空间深度（局部 AABB 中心经世界矩阵 + viewMatrix 计算）从远到近排序后写入 `modelStorage`，只合并排序后相邻且同 `(Material, Geometry)` 的实例为一批，保证全局混合顺序又不牺牲相邻实例化机会。
+  - **`SceneBatcher.ts`**：集成 **Arvo 18 次乘法快速世界包围盒变换**与主相机 **视锥体剔除（自动统计 `culledCount`）**；按 `(Material, Geometry)` 自动硬件实例化合批（Auto-Instancing）；基于 `worldMatrixVersion` 缓存逆转置法线矩阵，静止物体彻底跳过 `mat4.invert` 求逆运算。透明实例单独收集：按相机视空间深度（局部 AABB 中心经世界矩阵 + viewMatrix 计算）从远到近排序后写入 `modelStorage`，只合并排序后相邻且同 `(Material, Geometry)` 的实例为一批，保证全局混合顺序又不牺牲相邻实例化机会。`objectDataPack` 扩为 160B（追加 `skinParams`：x=skinMatrix offset、y=jointCount），并维护 64B/骨骼的 `skinMatrixStorage`：每帧对每个 Skeleton 去重调用 `updateJointMatrices()` 后追加；包含蒙皮 caster 时 `shadowCastersChanged=true` 强制阴影随动画更新。
   - **`ShadowMapManager.ts`**：独立管理平行光阴影正交相机追踪、`2048×2048` `depth32float` 深度纹理、硬件比较采样器与正面剔除（`cullMode: "front"`）`ShadowPass` 录制。支持**自动拟合**（默认 `autoFit=true`，按所有不透明 caster 的世界 AABB 包围球 + `fitPadding` 计算 `near/far/lightDistance`，并做 texel snapping 防抖）和手动 `setShadowBounds()`；`fitPadding` / `shadowBias` 可配置。`SceneBatcher` 输出 caster 签名（Mesh / `worldMatrixVersion` / Geometry / `Geometry.version`），`ForwardRenderer` 据此做**静态阴影缓存**：仅光源方向、target、配置、caster 集合/变换/几何数据变化时重绘 Shadow Pass，主相机移动、材质颜色、instanceColor、透明物体移动等不触发阴影重算。阴影 Pass 只使用 position-only 顶点布局（`Geometry.getPositionVertexBufferLayouts()` / `bindPosition()`），只绑定 position 与 index，并缓存上一管线与每 Pass 绑定状态。
   - **`SpotShadowMapManager.ts`**：主聚光灯（`spotLights[0]`）的独立透视阴影：`1024×1024` `depth32float` 深度图、比较采样器、`PerspectiveCamera`（`fov = 2 × outerAngle`、aspect 1）、独立 lightVP UBO 与 position-only 阴影管线。`near`（默认 0.1）/`far`（默认 40）/`shadowBias`（默认 0.15）可配，支持 `enabled`；与方向光同样的 caster 签名缓存 - 主 spot 的位置/方向/外角/near-far-bias 或任何 caster 变化时重绘，静态帧复用。`ForwardRenderer.spotShadowEnabled` 默认 `true`（无 spot 时不产生 Pass）；方向光与主聚光灯阴影可同时运行，`stats.shadow*` 为两套阴影 Pass 合计。
-  - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass（方向光，可选）-> SpotShadowMap Pass（主聚光灯，可选）-> HDR MainPass（不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批）-> BloomPass（默认 3 个全屏 Pass）-> TonemapPass 输出 Pass`；`destroy()` 释放 Frame/灯光缓冲、阴影资源、天空盒、fallback 环境纹理、HDR 颜色目标、Bloom 目标与 Tonemap 资源。`clearColor` 为线性 HDR 清屏色（默认值近似保持改造前 sRGB 背景观感），Tonemap Pass 使用独立 `tonemap.wgsl` + 线性过滤 sampler 做 ACES Filmic + sRGB OETF，并透传 alpha。Tonemap 前可按 `exposure`（默认 1.0）缩放 HDR+Bloom；Bloom 可配置：`bloomEnabled`（默认 true）、`bloomThreshold`（默认 1.0，HDR luminance）、`bloomStrength`（默认 0.35）、`bloomRadius`（默认 1.0，半分辨率 texel 倍率）；`bloomEnabled=false` 或 strength≤0 时跳过 3 个 Bloom Pass。主聚光灯阴影由 `spotShadowEnabled`（默认 true）与 `spotShadowManager.near/far/shadowBias` 控制，`spotLights[0]` 为主阴影光源；与方向光阴影可同时运行，`stats.shadowDrawCalls` 等为两套阴影 Pass 合计。不透明批次按实际 pipeline → Geometry → 材质 BindGroup 稳定排序（`sortOpaqueBatches` 默认开启，透明批次仍按深度排序）；主 Pass 通过 `GeometryBindCache` 跳过本 Pass 中重复的 `setVertexBuffer` / `setIndexBuffer`。`renderer.stats`（只读，每帧复用同一对象）提供 `opaqueBatches` / `transparentBatches` / `shadowBatches`、主 / 阴影 / 合计的 draw、vertex bind、index bind、pipeline switch、`materialBindSwitches`、`postProcessDrawCalls`，以及 `cpuRenderMs` / `cpuEncodeMs`（CPU 墙钟）。`drawCalls` 仅统计主 + 阴影场景 draw，后处理 draw 单独计入 `postProcessDrawCalls`（默认 Bloom 开启时 4 = 3 个 Bloom Pass + Tonemap；关闭时 1）。可选 GPU 计时：`renderer.gpuTimingSupported` 查询设备支持；`renderer.enableGpuTiming()` 启用后，每帧 `render()` 自动写入 timestamp，`await renderer.readGpuTiming()` 返回 `{ shadow?, main, bloom?, tonemap }` 各 Pass GPU 毫秒（需先以 `GPUContext.create(..., { enableTimestampQuery: true })` 请求 `timestamp-query`；`GpuTimestampProfiler` 负责 query set / resolve / map readback）。
+  - **`ForwardRenderer.ts`**：精简总调度器，同步全局相机/光源数据与 `envMap` 立方体反射贴图（含 1×1×6 中性环境兜底），按序编排 `ShadowPass（方向光，可选）-> SpotShadowMap Pass（主聚光灯，可选）-> HDR MainPass（不透明物体合批 -> Skybox 天空盒 -> 半透明物体合批）-> BloomPass（默认 3 个全屏 Pass）-> TonemapPass 输出 Pass`；`destroy()` 释放 Frame/灯光缓冲、阴影资源、天空盒、fallback 环境纹理、HDR 颜色目标、Bloom 目标与 Tonemap 资源。`clearColor` 为线性 HDR 清屏色（默认值近似保持改造前 sRGB 背景观感），Tonemap Pass 使用独立 `tonemap.wgsl` + 线性过滤 sampler 做 ACES Filmic + sRGB OETF，并透传 alpha。Tonemap 前可按 `exposure`（默认 1.0）缩放 HDR+Bloom；Bloom 可配置：`bloomEnabled`（默认 true）、`bloomThreshold`（默认 1.0，HDR luminance）、`bloomStrength`（默认 0.35）、`bloomRadius`（默认 1.0，半分辨率 texel 倍率）；`bloomEnabled=false` 或 strength≤0 时跳过 3 个 Bloom Pass。主聚光灯阴影由 `spotShadowEnabled`（默认 true）与 `spotShadowManager.near/far/shadowBias` 控制，`spotLights[0]` 为主阴影光源；与方向光阴影可同时运行，`stats.shadowDrawCalls` 等为两套阴影 Pass 合计。不透明批次按实际 pipeline → Geometry → 材质 BindGroup 稳定排序（`sortOpaqueBatches` 默认开启，透明批次仍按深度排序）；主 Pass 通过 `GeometryBindCache` 跳过本 Pass 中重复的 `setVertexBuffer` / `setIndexBuffer`。`renderer.stats`（只读，每帧复用同一对象）提供 `opaqueBatches` / `transparentBatches` / `shadowBatches`、主 / 阴影 / 合计的 draw、vertex bind、index bind、pipeline switch、`materialBindSwitches`、`postProcessDrawCalls`，以及 `cpuRenderMs` / `cpuEncodeMs`（CPU 墙钟）。`drawCalls` 仅统计主 + 阴影场景 draw，后处理 draw 单独计入 `postProcessDrawCalls`（默认 Bloom 开启时 4 = 3 个 Bloom Pass + Tonemap；关闭时 1）。可选 GPU 计时：`renderer.gpuTimingSupported` 查询设备支持；`renderer.enableGpuTiming()` 启用后，每帧 `render()` 自动写入 timestamp，`await renderer.readGpuTiming()` 返回 `{ shadow?, main, bloom?, tonemap }` 各 Pass GPU 毫秒（需先以 `GPUContext.create(..., { enableTimestampQuery: true })` 请求 `timestamp-query`；`GpuTimestampProfiler` 负责 query set / resolve / map readback）。蒙皮路径：`SceneBatcher` 在 `scene.updateWorldMatrix` 后上传 `skinMatrixStorage`（按 Skeleton 去重）并每帧强制有蒙皮 caster 时刷新阴影；`ForwardRenderer` 在 main pass `setBindGroup(3, skinMatrixStorage.group)`、按 Geometry.hasSkinAttributes 选 `vs_skinned` pipeline，方向光/聚光灯 Shadow Manager 也把蒙皮顶点用于深度通道。
 - **轨道相机控制器与浏览器文件接入 (`OrbitControls.ts`, `src/main.ts`)**：
   - 零 DOM 球坐标轨道控制（阻尼旋转、平移、缩放）；`update(dt = 1/60)` 用 `alpha = 1 - exp(-lambda * dt)` 做帧率无关阻尼（`dampingFactor` 是 60Hz 参考比例，`dt` 内部 clamp 到 0.1s），旋转/缩放/平移收敛后不再每帧 `setPosition + lookAt` 标脏相机；构造时若相机已 lookAt 会采用其当前目标，`syncFromCamera()` 仍支持手动 target 反推。四个 demo 的 rAF 循环都传入实际 dt。浏览器端支持文件选择与全窗口拖拽 `.glb`，通过 `Transferable` 零拷贝移交 Worker 热替换并安全回收旧显存；`pointerup` / `pointercancel` / `lostpointercapture` / 窗口失焦都会统一复位拖拽指针，文件读取与发送失败通过轻量 toast 提示。Worker 注册 `error` / `messageerror` 监听，demo worker 通过 `installWorkerErrorReporting()` 把未处理的 Promise rejection 和 `glb-load` 失败以 `{type:"app-error", source, message}` 发到主线程显示 toast（`workerErrorReporting.ts`）。
+- **骨骼蒙皮 / 关键帧动画 Demo (`src/demo/SkinsAnimalTest/SkinsAnimalTest.worker.ts`)**：
+  - 当前 `src/main.ts` 默认入口。Fox（24 关节，Survey/Walk/Run 三段 LINEAR 动画，按 Run→Walk→Survey 自动循环）与 CesiumMan（19 关节，translation/rotation/scale 通道）由 PBR `vs_skinned` 在 GPU 上做 4 骨骼蒙皮；两者在 Lambert 地面上由方向光与舞台 SpotLight 实时投出蒙皮阴影（阴影 Pass 也读取同一骨骼 storage），并支持 OrbitControls、resize、错误上报与渲染参数面板。
+  - 模型来自 Khronos glTF-Sample-Assets：`Fox.glb`（PixelMannen CC0；tomkranis / @AsoboStudio / @scurest CC-BY 4.0）与 `CesiumMan.glb`（Cesium CC-BY 4.0）；本地文件位于 `public/models/`。
 - **PBR 贴图接入验证 Demo (`src/demo/pbrTest/pbrTest.worker.ts`)**：
-  - 默认 PBR 工厂加载 `DamagedHelmet.glb`（五类贴图全部生效），并展示一排不同金属度 / 粗糙度的 PBR 对照球；`src/main.ts` 当前入口指向该 Demo。
+  - 默认 PBR 工厂加载 `DamagedHelmet.glb`（五类贴图全部生效），并展示一排不同金属度 / 粗糙度的 PBR 对照球；把 `src/main.ts` 的 worker URL 切回 PBR 即可查看。
 - **GLTF 舞台聚光灯阴影 Demo (`src/demo/gltTest/gltfTest.worker.ts`)**：
   - 5 个头盔克隆沿 X 轴排列并持续旋转，后上方暖白 `SpotLight` 通过 `SpotShadowMapManager` 投射实时透视阴影；阴影随头盔旋转逐帧更新，可用面板“启用聚光灯阴影”开关与“深度偏移 Bias”实时调整（把 `src/main.ts` 的 worker URL 切到 gltfTest 即可查看）。
 - **独立 SpotLight 阴影测试 Demo (`src/demo/shadowTest/SpotLitghtShadow.woker.ts`)**：
-  - 不加载外部模型：Lambert 地板 + PBR 旋转方块 + Phong 蓝球 / Lambert 绿球 / PBR 后场小方块，由一盏缓慢左右扫动的主聚光灯照明并投射 3×3 PCF 透视阴影，物体持续运动让阴影实时变化；支持 OrbitControls、resize、错误上报与渲染参数面板（把 `src/main.ts` 的 worker URL 切到该文件即可查看，默认入口仍为 PBR Demo）。
+  - 不加载外部模型：Lambert 地板 + PBR 旋转方块 + Phong 蓝球 / Lambert 绿球 / PBR 后场小方块，由一盏缓慢左右扫动的主聚光灯照明并投射 3×3 PCF 透视阴影，物体持续运动让阴影实时变化；支持 OrbitControls、resize、错误上报与渲染参数面板（把 `src/main.ts` 的 worker URL 切到该文件即可查看；当前默认入口是 SkinsAnimalTest Demo）。
 
 ---
 
 ## 🚀 下阶段开发计划 (Roadmap)
 
 ### 阶段一：动态骨骼与关键帧动画
-- [ ] **骨骼蒙皮动画 (`Skeletal Skinning`)**：解析 `.glb` 中的 `skins`（关节节点列表与逆绑定矩阵 `inverseBindMatrices`）与 `animations` 关键帧通道数据，通过 `DynamicStorageBuffer` 上传骨骼矩阵数组，在顶点着色器中实现 4 骨骼权重加权蒙皮，驱动角色模型跑跳动作。
+- [x] **骨骼蒙皮动画 (`Skeletal Skinning`)**：`Skeleton` + `AnimationMixer` + `GLTFLoader`（skins / animations / JOINTS_0 / WEIGHTS_0）；`SceneBatcher` 的 64B/骨骼 `DynamicStorageBuffer` + ObjectMatrices `skinParams`；Basic/Lambert/Phong/PBR 四份独立 WGSL 的 `vs_skinned` 做 4 骨骼加权蒙皮，蒙皮位置/法线同时接入方向光与聚光灯阴影；`SkinsAnimalTest` Demo 已作为 `main.ts` 默认入口。
 
 ### 阶段二：光影进阶与后处理管线
 - [x] **聚光灯实时阴影 (`SpotLight Shadow Mapping`)**：独立 `SpotShadowMapManager` 为主聚光灯 `spotLights[0]` 生成 `1024×1024` 透视深度图（fov = 2×outerAngle），三份受光材质使用独立深度图/采样器 3×3 PCF、可配 near/far/bias 与开关，已接入渲染参数面板及 `gltfTest` 舞台聚光灯 Demo。

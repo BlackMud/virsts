@@ -95,6 +95,7 @@ test("SpotShadowMapManager validates near/far/bias ranges and exposes perspectiv
     dev.device,
     { getRenderPipeline: () => ({}) } as any,
     { kind: "model-layout" } as any,
+    { bindGroupLayout: { kind: "skin-layout" } } as any,
     512,
   );
   assert.equal(manager.mapSize, 512);

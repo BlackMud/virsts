@@ -25,9 +25,9 @@
                               │
                               ▼
 ┌────────────────────────────────────────────────────────────────────┐
-│ 第 2 层：场景图、材质、资产（src/scene/、src/shaders/、src/loader/）    │
+│ 第 2 层：场景图、材质、资产（src/scene/、src/animation/、src/shaders/、src/loader/）│
 │   Node3D / Mesh / Geometry / Material / Camera / Frustum / Light /   │
-│   Skybox、独立 WGSL 着色器、GLTFLoader                                 │
+│   Skybox / Skeleton、AnimationMixer、独立 WGSL 着色器、GLTFLoader       │
 │   - 场景语义、变换继承、可见性、材质参数与绑定组、资产解析               │
 └────────────────────────────────────────────────────────────────────┘
                               │
@@ -57,6 +57,8 @@
 | `controls` / `main` / `demo` | ✅ 允许 | ✅ 允许 | ✅ 允许 | ✅ 允许 | ✅ 允许 | —（同层协作） |
 
 > 备注：`src/core/ShaderPreprocessor.ts` 是早期 WGSL 不支持 `#include` 时尝试的预处理器实验（后来改用 `?raw` 静态导入方案），实际从未使用、不参与构建；它不属于架构依赖规则的一部分，不在后续维护 / 重构范围内，依赖检查时忽略即可。
+
+> 动画辅助模块：`src/animation/Animation.ts` 只依赖 `scene/Node3D` 类型（采样后调用公开 TRS setter），不依赖 core / renderer / loader；`GLTFLoader` 负责把 glTF animation 数据转换为 `AnimationClip`，Demo 创建 `AnimationMixer` 驱动 `Skeleton`。
 
 补充规则：
 
@@ -89,16 +91,17 @@
 
 **允许的输入形式**：原始 `Float32Array`、`GPUBufferUsage`、`GPUBindGroupLayout`、`GPUPipelineLayout`、`GPUTextureFormat`、`PipelineConfig` 等由上层组装好的描述。
 
-### 3.2 第 2 层：`src/scene/`、`src/shaders/`、`src/loader/`
+### 3.2 第 2 层：`src/scene/`、`src/animation/`、`src/shaders/`、`src/loader/`
 
 **负责**
 
 - `Node3D` / `Mesh`：场景图、父子层级、局部 / 世界矩阵脏标记、可见性语义（`visible` + `traverseVisible`）、clone / dispose。
+- `Skeleton` / `animation/Animation.ts`：joints + inverseBindMatrices → `jointMatrices = jointWorld × inverseBind`；`AnimationClip` + `AnimationMixer` 对 translation / rotation / scale 做 LINEAR / STEP 采样并回写 Node3D TRS；`Mesh.skin` 只持有场景层 Skeleton 引用。
 - `Geometry` / `BoundingBox` / `Frustum`：SoA 顶点、局部 AABB 缓存、视锥数学。
 - `Camera` / `Light`：透视 / 正交相机、平行光 / 点光 / 聚光灯数据。
 - `Material` 及子类：参数、贴图、UBO 脏标记、BindGroup、资源销毁；通过抽象方法暴露着色器与绑定信息。
 - `Skybox`：立方体纹理 + 程序化大气数据（当前还包含 `render()`，属于历史遗留，见第 6 节）。
-- `loader/GLTFLoader.ts`：`.glb` 二进制解析、贴图按需加载、还原 `Node3D` / `Geometry` / `Material` 层级；支持外部注入 `GLTFMaterialFactory`。
+- `loader/GLTFLoader.ts`：`.glb` 二进制解析、贴图按需加载、还原 `Node3D` / `Geometry` / `Material` / `Skeleton` 层级与 `AnimationClip[]`（`getAnimations(root)`）；支持外部注入 `GLTFMaterialFactory`。
 - `shaders/*.wgsl`：与材质 / 效果对应的着色器文本。
 
 **禁止**
@@ -242,6 +245,7 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | Golden PNG 截图回归 | `tests/gpu/screenshotScene.ts` + `tests/gpu/scenarios/screenshots.ts` + `tests/gpu/golden/hdr-bloom.png` + runner 的 `/golden/` 与 `--update-golden` 支持 | 测试独立目录，不进入 src 构建；场景消费生产模块 + 真实 HDR/Bloom 目标，仅做容差比较；golden 需显式重建，不影响运行时 |
 | 实时渲染参数面板 | `src/ui/RenderSettingsPanel.ts` + `src/demo/renderSettings.ts` + `main.ts` / PBR & GLTF Worker | UI 面板归类 Bloom / 色调映射 exposure / 光照 / 阴影 / 渲染选项；只通过 `render-settings` 消息改 `ForwardRenderer` 公开字段，Worker 回传快照同步；面板可折叠、恢复默认；不增加引擎层 DOM 依赖 |
 | 主聚光灯实时透视阴影 | renderer（新增 `SpotShadowMapManager.ts`；`ForwardRenderer` 的缓存/双阴影 Pass 调度、Frame UBO 68 floats、binding 7/8、`spotShadowEnabled`；`renderSettings` 与面板开关）+ shaders（`pbr.wgsl` / `lamber.wgsl` / `phong.wgsl` 各自新增 `calcSpotShadow`，不共享 chunk）+ scene（`SpotLight` 既有字段，无新增依赖）+ demo（`gltfTest.worker.ts` 舞台聚光灯）+ tests（fake-GPU `spot-shadow.test.ts` / GPU `spot-shadow.ts`） | 聚光灯阴影仍由 renderer 负责；材质只消费 Frame UBO / 独立深度图 binding 做 3×3 PCF，仅主 `spotLights[0]` 乘阴影；方向光阴影兼容并存，`stats.shadow*` 聚合两套 Pass；无 scene/core 反向依赖、无公共 WGSL chunk / TS 字符串拼接 |
+| 骨骼蒙皮与关键帧动画（Skeletal Skinning） | scene（新增 `Skeleton.ts`、`Mesh.skin`、`Geometry.hasSkinAttributes` 与 joints/weights 属性）+ animation（`AnimationClip`/`AnimationMixer`/四元数→YXZ）+ loader（skins/animations/JOINTS_0/WEIGHTS_0 解析与权重归一化）+ renderer（`SceneBatcher.skinMatrixStorage` 64B/骨骼、ObjectMatrices 160B+skinParams、`ForwardRenderer` group(3)/vs_skinned pipeline 选择、方向光/聚光灯阴影也蒙皮）+ 四份独立材质与 shadowDepth WGSL 的 `vs_skinned` + `SkinsAnimalTest` Demo + Node/GPU 回归 | 骨骼矩阵由 SceneBatcher 按 Skeleton 去重上传，renderer 只消费 `Mesh.skin` / `Geometry.hasSkinAttributes`；蒙皮顶点直接输出 jointWorld×inverseBind 的世界坐标（不重复乘 Mesh model），direction/spot 阴影共用同一骨骼 storage；`src/animation` 只依赖 scene Node3D，不依赖 renderer/loader；每份 WGSL 独立包含 `vs_skinned`，无公共 chunk / TS 拼接 |
 | L7 真实 GPU 回归 + benchmark（`npm run test:gpu`） | `tests/gpu/`（独立测试目录：runner / scenarios / harness）；场景 import 生产模块，不进入 `src` 构建 | 测试通过公开 API + DOM 驱动，不侵入 core/renderer/scene；headless 浏览器运行真实 GPU 校验，Node 单测仍由 `npm test` 保持快速离线 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。

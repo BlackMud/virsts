@@ -44,6 +44,7 @@ const AUTO_FIT_NEAR = 0.05;
 
 export class ShadowMapManager {
   private readonly pipelineCache: PipelineCache;
+  private readonly skinStorage: DynamicStorageBuffer;
 
   public enabled = true;
   public readonly mapSize: number;
@@ -78,9 +79,11 @@ export class ShadowMapManager {
     device: GPUDevice,
     pipelineCache: PipelineCache,
     modelBindGroupLayout: GPUBindGroupLayout,
+    skinStorage: DynamicStorageBuffer,
     mapSize = 2048,
   ) {
     this.pipelineCache = pipelineCache;
+    this.skinStorage = skinStorage;
     this.mapSize = mapSize;
 
     this.camera = new OrthographicCamera(-8, 8, -8, 8, 0.5, 40);
@@ -120,7 +123,11 @@ export class ShadowMapManager {
 
     this.pipelineLayout = device.createPipelineLayout({
       label: "ShadowPass PipelineLayout",
-      bindGroupLayouts: [this.bindGroupLayout, modelBindGroupLayout],
+      bindGroupLayouts: [
+        this.bindGroupLayout,
+        modelBindGroupLayout,
+        skinStorage.bindGroupLayout,
+      ],
     });
   }
 
@@ -330,17 +337,22 @@ export class ShadowMapManager {
 
     pass.setBindGroup(0, this.bindGroup);
     pass.setBindGroup(1, modelStorage.group);
+    pass.setBindGroup(2, this.skinStorage.group);
 
     let lastPipeline: GPURenderPipeline | null = null;
     for (const batch of opaqueBatches) {
       // L3：阴影深度 shader 只读取 position，使用 position-only 顶点布局并只绑定该缓冲。
-      const vertexBuffers = batch.geometry.getPositionVertexBufferLayouts();
+      const skinned = batch.geometry.hasSkinAttributes;
+      const vertexBuffers = skinned
+        ? batch.geometry.getVertexBufferLayouts()
+        : batch.geometry.getPositionVertexBufferLayouts();
       let cached = this.pipelineByGeometry.get(batch.geometry);
       if (!cached || cached.vertexBuffers !== vertexBuffers) {
         const pipeline = this.pipelineCache.getRenderPipeline({
-          label: "ShadowDepthPipeline",
+          label: skinned ? "ShadowDepthSkinnedPipeline" : "ShadowDepthPipeline",
           layout: this.pipelineLayout,
           shaderCode: shadowDepthShaderCode,
+          vertexEntry: skinned ? "vs_skinned" : "vs_main",
           vertexBuffers,
           depthFormat: "depth32float",
           cullMode: "front",
@@ -353,7 +365,11 @@ export class ShadowMapManager {
         lastPipeline = cached.pipeline;
         stats.pipelineSwitches++;
       }
-      batch.geometry.bindPosition(pass, this.bindCache, stats);
+      if (skinned) {
+        batch.geometry.bind(pass, this.bindCache, stats);
+      } else {
+        batch.geometry.bindPosition(pass, this.bindCache, stats);
+      }
       batch.geometry.draw(pass, batch.instanceCount, batch.firstInstance);
       stats.drawCalls++;
     }
