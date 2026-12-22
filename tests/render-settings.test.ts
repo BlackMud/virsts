@@ -5,7 +5,7 @@ import {
   captureRenderSettings,
   DEFAULT_RENDER_SETTINGS,
   normalizeRenderSettings,
-} from "../src/demo/renderSettings.ts";
+} from "../src/app/renderSettings.ts";
 import type { ForwardRenderer } from "../src/renderer/ForwardRenderers.ts";
 
 function stubRenderer(): ForwardRenderer {

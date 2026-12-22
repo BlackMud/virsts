@@ -17,7 +17,7 @@ import { LambertMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 import { SpotLight } from "../../scene/Light";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
-import { OrbitControls } from "../../controls/OrbitControls";
+import { OrbitControls } from "../../app/controls/OrbitControls";
 import { GLTFLoader } from "../../loader/GLTFLoader";
 import { fitModelToSize } from "../../scene/BoundingBox";
 import { Skybox } from "../../scene/Skybox";
@@ -25,13 +25,13 @@ import { AnimationMixer } from "../../animation/Animation";
 import {
   installWorkerErrorReporting,
   reportWorkerError,
-} from "../workerErrorReporting";
+} from "../../app/workerErrorReporting";
 import {
   applyRenderSettings,
   captureRenderSettings,
   normalizeRenderSettings,
   type RenderSettings,
-} from "../renderSettings";
+} from "../../app/renderSettings";
 import foxUrl from "../../../public/models/Fox.glb?url";
 import cesiumManUrl from "../../../public/models/CesiumMan.glb?url";
 

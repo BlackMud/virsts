@@ -1,5 +1,5 @@
 import { vec3, type Vec3 } from "wgpu-matrix";
-import { PerspectiveCamera } from "../scene/Camera";
+import { PerspectiveCamera } from "../../scene/Camera";
 
 export class OrbitControls {
   private readonly camera: PerspectiveCamera;

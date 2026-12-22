@@ -12,7 +12,7 @@ npm test
 - 自定义 `wgsl-raw` 插件把 `.wgsl?raw` 按文本模块处理，与 Vite 语义一致；
 - 测试使用 [fake-gpu.ts](./helpers/fake-gpu.ts) 的假 GPUDevice（Buffer / Texture / Sampler / BindGroup / 最小 RenderPass / `device.lost`），不需要浏览器或真实 GPU。
 
-## 当前覆盖（50 tests）
+## 当前覆盖（52 tests）
 
 - `geometry.test.ts`：setAttribute / setIndex / VertexBuffer 校验、Geometry.boundingBox、Box3 fast/precise
 - `buffers.test.ts`：Uint16 索引 4 字节对齐、动态缓冲脏区间 / 扩容重传 / 写入长度校验
@@ -31,6 +31,7 @@ npm test
 - `render-settings.test.ts`：渲染参数默认值 / 非法字段回退 / 数值 clamp；`applyRenderSettings` → `captureRenderSettings` 对 Bloom / exposure / 光照 / 阴影 bias / 排序全字段往返
 - `spot-shadow.test.ts`：fake-GPU 验证 ForwardRenderer 主聚光灯阴影 Pass 首帧 / 静态缓存 / 移动光源与开关失效；SpotShadowMapManager near/far/bias 范围与透视参数
 - `skinning.test.ts`：Skeleton `jointWorld × inverseBind`、AnimationMixer LINEAR translation/scale、四元数 slerp rotation、STEP、pause/循环、Geometry joints/weights location 4/5 与 vec4 校验、权重归一化
+- `architecture.test.ts`：扫描 core / scene / renderer / loader / animation / shaders / math 的 import，禁止引用 app / demos / ui / controls / main；验证 Demo Registry 的 id 列表与默认回退
 
 ## 真实 GPU 回归（可选）
 

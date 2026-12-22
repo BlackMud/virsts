@@ -18,15 +18,15 @@ import {
 import { Mesh } from "../../scene/Mesh";
 import { SpotLight } from "../../scene/Light";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
-import { OrbitControls } from "../../controls/OrbitControls";
+import { OrbitControls } from "../../app/controls/OrbitControls";
 import { Skybox } from "../../scene/Skybox";
-import { installWorkerErrorReporting } from "../workerErrorReporting";
+import { installWorkerErrorReporting } from "../../app/workerErrorReporting";
 import {
   applyRenderSettings,
   captureRenderSettings,
   normalizeRenderSettings,
   type RenderSettings,
-} from "../renderSettings";
+} from "../../app/renderSettings";
 
 installWorkerErrorReporting("shadowTest.SpotLitghtShadow.woker");
 

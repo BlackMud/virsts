@@ -8,7 +8,7 @@ import { Geometry } from "../../scene/Geometry";
 import { BasicMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 
-import { installWorkerErrorReporting } from "../workerErrorReporting";
+import { installWorkerErrorReporting } from "../../app/workerErrorReporting";
 installWorkerErrorReporting("onlyMesh.worker");
 
 let gpu: GPUContext | null = null;
