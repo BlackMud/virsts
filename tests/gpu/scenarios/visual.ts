@@ -2,6 +2,7 @@
 import { runScenario } from "../harness.ts";
 import { GPUContext } from "../../../src/core/GPUContext.ts";
 import { ForwardRenderer } from "../../../src/renderer/ForwardRenderers.ts";
+import { installDefaultPlugins } from "../../../src/plugins/index.ts";
 import { TonemapPass } from "../../../src/renderer/TonemapPass.ts";
 import { PipelineCache } from "../../../src/core/PipelineCache.ts";
 import { Node3D } from "../../../src/scene/Node3D.ts";
@@ -98,8 +99,9 @@ runScenario(async ({ check, data }) => {
 
   device.pushErrorScope("validation");
   const renderer = new ForwardRenderer(gpu);
+  const { bloom } = installDefaultPlugins(renderer, { skyboxSize: null });
   renderer.enableShadows = false;
-  renderer.bloomEnabled = false;
+  bloom.enabled = false;
   renderer.sortOpaqueBatches = false;
   renderer.clearColor = { r: 0.2, g: 0.4, b: 0.8, a: 1.0 };
   const camera = new PerspectiveCamera(60, 1, 0.1, 100);

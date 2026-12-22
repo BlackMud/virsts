@@ -1,15 +1,15 @@
-import { UniformBuffer, type DynamicStorageBuffer } from "../core/buffer";
-import { PipelineCache } from "../core/PipelineCache";
-import { PerspectiveCamera } from "../scene/Camera";
-import type { SpotLight } from "../scene/Light";
+import { UniformBuffer, type DynamicStorageBuffer } from "../../core/buffer";
+import { PipelineCache } from "../../core/PipelineCache";
+import { PerspectiveCamera } from "../../scene/Camera";
+import type { SpotLight } from "../../scene/Light";
 import {
   createGeometryBindCache,
   resetGeometryBindCache,
   type Geometry,
-} from "../scene/Geometry";
-import type { RenderBatch } from "./SceneBatcher";
-import type { ShadowPassStats } from "./ShadowMapManager";
-import shadowDepthShaderCode from "../shaders/shadowDepth.wgsl?raw";
+} from "../../scene/Geometry";
+import type { RenderBatch } from "../../renderer/SceneBatcher";
+import type { ShadowPassStats } from "../../renderer/ShadowMapManager";
+import shadowDepthShaderCode from "./shadowDepth.wgsl?raw";
 
 /**
  * 主聚光灯的实时透视阴影：独立 depth32float 深度图与光源 VP UBO。

@@ -8,7 +8,7 @@ import { Mesh } from "../../../src/scene/Mesh.ts";
 import { Geometry } from "../../../src/scene/Geometry.ts";
 import { PerspectiveCamera } from "../../../src/scene/Camera.ts";
 import { BasicMaterial } from "../../../src/scene/Material.ts";
-import { Skybox } from "../../../src/scene/Skybox.ts";
+import { installDefaultPlugins } from "../../../src/plugins/index.ts";
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -48,8 +48,8 @@ runScenario(async ({ check, data }) => {
   });
 
   const renderer = new ForwardRenderer(gpu);
+  installDefaultPlugins(renderer, { skyboxSize: 64 });
   renderer.batcher.frustumCulling = false; // 稳定基准：让所有合成物体进入主通道
-  renderer.skybox = Skybox.createProceduralSky(device, 64);
   const scene = new Node3D();
   const camera = new PerspectiveCamera(60, gpu.aspect, 0.1, 100);
   camera.setPosition(0, 2.5, 10).lookAt(0, 0, 0);

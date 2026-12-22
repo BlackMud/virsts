@@ -2,7 +2,7 @@
 export type RenderCanvas = HTMLCanvasElement | OffscreenCanvas;
 
 export interface GPUContextCreateOptions {
-  /** 在适配器支持时请求 timestamp-query feature，供 ForwardRenderer.enableGpuTiming() 使用 */
+/** 在适配器支持时请求 timestamp-query feature，供 Devtools 插件的 GpuTimestampProfiler 使用 */
   enableTimestampQuery?: boolean;
 }
 

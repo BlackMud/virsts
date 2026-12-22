@@ -1,4 +1,4 @@
-import { type Vec3 } from "wgpu-matrix";
+import { mat4, type Vec3 } from "wgpu-matrix";
 import { GPUContext } from "../core/GPUContext";
 import { PipelineCache } from "../core/PipelineCache";
 import { RenderTarget } from "../core/RenderTarget";
@@ -6,7 +6,6 @@ import { UniformBuffer, DynamicStorageBuffer } from "../core/buffer";
 import { Node3D } from "../scene/Node3D";
 import { PerspectiveCamera } from "../scene/Camera";
 import { DirectionalLight, PointLight, SpotLight } from "../scene/Light";
-import { Skybox } from "../scene/Skybox";
 import {
   createGeometryBindCache,
   resetGeometryBindCache,
@@ -16,23 +15,19 @@ import {
 import type { Material } from "../scene/Material";
 import { SceneBatcher, type RenderBatch } from "./SceneBatcher";
 import { ShadowMapManager } from "./ShadowMapManager";
-import { SpotShadowMapManager } from "./SpotShadowMapManager";
 import { TonemapPass } from "./TonemapPass";
-import { BloomPass } from "./BloomPass";
 import { RenderPassGraph } from "./RenderPassGraph";
 import type { RenderPass } from "./RenderPass";
 import type { ForwardPassContext } from "./ForwardPassContext";
+import type {
+  FrameTimingProfiler,
+  RenderEnvironment,
+  RendererPlugin,
+  SecondaryShadowFrame,
+} from "./RendererPlugin";
 import { DirectionalShadowPass } from "./passes/DirectionalShadowPass";
-import { SpotShadowPass } from "./passes/SpotShadowPass";
 import { MainPass } from "./passes/MainPass";
-import { BloomRenderPass } from "./passes/BloomRenderPass";
 import { TonemapRenderPass } from "./passes/TonemapRenderPass";
-import {
-  GpuTimestampProfiler,
-  type GpuFrameTimings,
-} from "./GpuTimestampProfiler";
-
-export type { GpuFrameTimings } from "./GpuTimestampProfiler";
 
 interface GeometryPipelineVariant {
   vertexBuffers: GPUVertexBufferLayout[];
@@ -119,15 +114,15 @@ const EMPTY_FORWARD_RENDER_STATS: ForwardRenderStats = {
   cpuEncodeMs: 0,
 };
 
+const IDENTITY_MAT4 = mat4.identity();
+
 export class ForwardRenderer {
   private readonly gpu: GPUContext;
   private readonly device: GPUDevice;
-  private readonly pipelineCache: PipelineCache;
+  public readonly pipelineCache: PipelineCache;
 
   public readonly batcher: SceneBatcher;
   public readonly shadowManager: ShadowMapManager;
-  /** 主聚光灯（spotLights[0]）的透视阴影资源与缓存控制 */
-  public readonly spotShadowManager: SpotShadowMapManager;
 
   // 初始化一个平行光源
   public readonly directionalLight = new DirectionalLight(
@@ -138,21 +133,14 @@ export class ForwardRenderer {
   public readonly pointLights: PointLight[] = [];
   public readonly spotLights: SpotLight[] = [];
   public ambientIntensity = 0.12;
-  public skybox: Skybox | null = null;
+  /** Optional scene environment / sky renderer supplied by a plugin (e.g. Skybox). */
+  public environment: RenderEnvironment | null = null;
   // 线性 HDR 清屏色；最终由 TonemapPass 做 ACES Filmic + sRGB OETF 输出到 canvas。
   // 默认值近似保持 HDR 改造前的暗蓝背景观感（原 sRGB 约 0.08 / 0.10 / 0.14）。
   public clearColor: GPUColorDict = { r: 0.0156, g: 0.0194, b: 0.0277, a: 1.0 };
   /** L2：是否对不透明批次按实际状态稳定排序；透明批次始终按相机深度排序。 */
   public sortOpaqueBatches = true;
 
-  /** Bloom 总开关；关闭时不录制 Bloom Pass，只在 Tonemap 中叠加 0 */
-  public bloomEnabled = true;
-  /** Bloom 亮部提取阈值（线性 HDR luminance） */
-  public bloomThreshold = 1.0;
-  /** Bloom 叠加到 HDR 的强度 */
-  public bloomStrength = 0.35;
-  /** Bloom 模糊半径（单位：半分辨率 texel 的步长倍数） */
-  public bloomRadius = 1.0;
   /** 色调映射前的线性 HDR 曝光倍率（默认 1.0） */
   public exposure = 1.0;
 
@@ -161,7 +149,6 @@ export class ForwardRenderer {
   };
   private readonly mainBindCache: GeometryBindCache = createGeometryBindCache();
   private readonly hdrTarget: RenderTarget;
-  private readonly bloomPass: BloomPass;
   private readonly tonemapPass: TonemapPass;
 
   private readonly frameUBO: UniformBuffer;
@@ -179,17 +166,16 @@ export class ForwardRenderer {
   private readonly fallbackEnvView: GPUTextureView;
   private readonly fallbackEnvSampler: GPUSampler;
   private lastEnvViewRef: GPUTextureView | null = null;
+  private lastEnvSamplerRef: GPUSampler | null = null;
+  private lastSecondaryShadowViewRef: GPUTextureView | null = null;
+  private lastSecondaryShadowSamplerRef: GPUSampler | null = null;
 
   // M11 静态阴影缓存：记录上次实际生成阴影深度图时的输入
   private shadowCacheValid = false;
   private lastShadowSettingsRevision = -1;
   private readonly lastShadowDirection = new Float32Array(3);
   private readonly lastShadowTarget = new Float32Array(3);
-  private spotShadowCacheValid = false;
-  private lastSpotShadowSettingsRevision = -1;
-  private readonly lastSpotShadowPosition = new Float32Array(3);
-  private readonly lastSpotShadowDirection = new Float32Array(3);
-  private lastSpotShadowOuterAngle = -1;
+  private secondaryShadowFrame: SecondaryShadowFrame | null = null;
 
   private readonly pipelineLayoutCache = new WeakMap<
     GPUBindGroupLayout,
@@ -204,8 +190,12 @@ export class ForwardRenderer {
   >();
   /** Ordered FrameGraph-style pass list; external plugins may register/unregister optional passes. */
   public readonly passGraph: RenderPassGraph<ForwardPassContext>;
-  private gpuProfiler: GpuTimestampProfiler | null = null;
-  private pendingGpuTiming: Promise<GpuFrameTimings> | null = null;
+  private readonly plugins = new Map<
+    string,
+    { plugin: RendererPlugin<any>; api: any }
+  >();
+  private timingProfiler: FrameTimingProfiler | null = null;
+  private pendingFrameTiming: Promise<Record<string, number>> | null = null;
 
   /** 最近一帧统计（reused per frame；需要保存请复制） */
   public get stats(): Readonly<ForwardRenderStats> {
@@ -228,9 +218,11 @@ export class ForwardRenderer {
   public get hdrColorHeight(): number {
     return this.hdrTarget.height;
   }
-  /** Bloom result view (valid whenever bloom is enabled); read-only for plugins/tests. */
-  public get bloomView(): GPUTextureView {
-    return this.bloomPass.bloomView;
+  public get gpuDevice(): GPUDevice {
+    return this.device;
+  }
+  public get gpuContext(): GPUContext {
+    return this.gpu;
   }
 
   public registerRenderPass(pass: RenderPass<ForwardPassContext>): this {
@@ -242,35 +234,57 @@ export class ForwardRenderer {
     return this.passGraph.unregister(id);
   }
 
-  /** 当前 GPUDevice 是否已启用 timestamp-query feature。 */
-  public get gpuTimingSupported(): boolean {
-    return this.device.features.has("timestamp-query");
+  /** Install a renderer plugin and return its API (or throw on duplicate id). */
+  public installPlugin<TApi>(plugin: RendererPlugin<TApi>): TApi {
+    if (!plugin.id) throw new Error("RendererPlugin.id 不能为空");
+    if (this.plugins.has(plugin.id)) {
+      throw new Error(`RendererPlugin id 重复: ${plugin.id}`);
+    }
+    const api = plugin.install(this);
+    this.plugins.set(plugin.id, { plugin, api });
+    return api;
   }
 
-  /**
-   * 启用 / 禁用可选的 GPU Pass 计时（shadow / main / bloom / tonemap，单位 ms）。
-   * 需要 GPUContext.create(canvas, label, { enableTimestampQuery: true }) 请求 feature；
-   * 启用后每帧 render() 末尾自动 resolve timestamp，请在下一帧前 await readGpuTiming()。
-   * @returns 是否成功启用（设备不支持时为 false）
-   */
-  public enableGpuTiming(enabled = true): boolean {
-    if (!enabled) {
-      this.gpuProfiler?.destroy();
-      this.gpuProfiler = null;
-      this.pendingGpuTiming = null;
-      return false;
-    }
-    if (!this.gpuTimingSupported) return false;
-    if (!this.gpuProfiler) {
-      this.gpuProfiler = new GpuTimestampProfiler(this.device);
+  public uninstallPlugin(id: string): boolean {
+    const entry = this.plugins.get(id);
+    if (!entry) return false;
+    try {
+      entry.plugin.uninstall?.(entry.api, this);
+    } finally {
+      this.plugins.delete(id);
     }
     return true;
   }
 
-  /** 读取上一帧的各 Pass GPU 时长（ms）；未启用或无帧时为 null。 */
-  public async readGpuTiming(): Promise<GpuFrameTimings | null> {
-    const pending = this.pendingGpuTiming;
-    this.pendingGpuTiming = null;
+  public getPlugin<TApi = unknown>(id: string): TApi | undefined {
+    return this.plugins.get(id)?.api as TApi | undefined;
+  }
+
+  public get installedPluginIds(): readonly string[] {
+    return [...this.plugins.keys()];
+  }
+
+  /**
+   * Set the generic secondary-shadow frame consumed by the Frame UBO and @group(0) bindings 7/8.
+   * Used by the first-party SpotShadow plugin; pass null to disable / restore fallback resources.
+   */
+  public setSecondaryShadowFrame(frame: SecondaryShadowFrame | null): void {
+    if (this.secondaryShadowFrame === frame) return;
+    this.secondaryShadowFrame = frame;
+    this.frameBindGroup = null;
+  }
+
+  /** Install / clear a generic per-pass timing backend (first-party Devtools owns GpuTimestampProfiler). */
+  public setFrameTimingProfiler(profiler: FrameTimingProfiler | null): void {
+    if (this.timingProfiler === profiler) return;
+    this.timingProfiler = profiler;
+    this.pendingFrameTiming = null;
+  }
+
+  /** Read timings produced by the currently installed timing backend. */
+  public async readFrameTiming(): Promise<Record<string, number> | null> {
+    const pending = this.pendingFrameTiming;
+    this.pendingFrameTiming = null;
     return pending ? await pending : null;
   }
 
@@ -291,12 +305,6 @@ export class ForwardRenderer {
           GPUTextureUsage.COPY_SRC,
       },
     );
-    this.bloomPass = new BloomPass(
-      this.device,
-      this.pipelineCache,
-      gpu.canvas.width,
-      gpu.canvas.height,
-    );
     this.tonemapPass = new TonemapPass(
       this.device,
       this.pipelineCache,
@@ -311,14 +319,6 @@ export class ForwardRenderer {
       this.batcher.skinMatrixStorage,
       2048,
     );
-    this.spotShadowManager = new SpotShadowMapManager(
-      this.device,
-      this.pipelineCache,
-      this.batcher.modelStorage.bindGroupLayout,
-      this.batcher.skinMatrixStorage,
-      1024,
-    );
-
     this.fallbackEnvTexture = this.device.createTexture({
       label: "Fallback Env CubeMap",
       size: { width: 1, height: 1, depthOrArrayLayers: 6 },
@@ -415,9 +415,7 @@ export class ForwardRenderer {
 
     this.passGraph = new RenderPassGraph<ForwardPassContext>();
     this.passGraph.register(new DirectionalShadowPass());
-    this.passGraph.register(new SpotShadowPass());
     this.passGraph.register(new MainPass());
-    this.passGraph.register(new BloomRenderPass(this.bloomPass));
     this.passGraph.register(new TonemapRenderPass(this.tonemapPass));
   }
 
@@ -432,14 +430,6 @@ export class ForwardRenderer {
    */
   set enableShadows(val: boolean) {
     this.shadowManager.enabled = val;
-  }
-
-  /** 主聚光灯实时阴影开关（主光源为 spotLights[0]；无 spot 时不生效） */
-  get spotShadowEnabled(): boolean {
-    return this.spotShadowManager.enabled;
-  }
-  set spotShadowEnabled(val: boolean) {
-    this.spotShadowManager.enabled = val;
   }
 
   /**
@@ -474,8 +464,13 @@ export class ForwardRenderer {
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
 
-    const spotShadowActive =
-      this.spotShadowEnabled && this.spotLights.length > 0;
+    let pluginNeedsShadowCasters = false;
+    for (const { plugin, api } of this.plugins.values()) {
+      if (plugin.requiresShadowCasters?.(api, this)) {
+        pluginNeedsShadowCasters = true;
+        break;
+      }
+    }
     // 1. 收集并上传合批物体变换矩阵（提前以同时得到阴影包围盒与 caster 签名）
     const {
       opaqueBatches,
@@ -486,7 +481,7 @@ export class ForwardRenderer {
     } = this.batcher.prepareBatches(
       scene,
       camera.viewProjectionMatrix,
-      this.shadowManager.enabled || spotShadowActive,
+      this.shadowManager.enabled || pluginNeedsShadowCasters,
       camera.viewMatrix,
     );
     stats.opaqueBatches = opaqueBatches.length;
@@ -539,45 +534,9 @@ export class ForwardRenderer {
       this.shadowCacheValid = false;
     }
 
-    // 主聚光灯阴影缓存：光源位置 / 方向 / 外角 / near-far-bias 或任何 caster 变化时重绘
-    let needsSpotShadowRender = false;
-    if (spotShadowActive) {
-      const spot = this.spotLights[0]!;
-      const px = spot.position.at(0) ?? 0;
-      const py = spot.position.at(1) ?? 0;
-      const pz = spot.position.at(2) ?? 0;
-      const dx = spot.direction.at(0) ?? 0;
-      const dy = spot.direction.at(1) ?? -1;
-      const dz = spot.direction.at(2) ?? 0;
-      const spotCacheInvalid =
-        !this.spotShadowCacheValid ||
-        this.lastSpotShadowSettingsRevision !==
-          this.spotShadowManager.settingsRevision ||
-        this.lastSpotShadowPosition[0] !== px ||
-        this.lastSpotShadowPosition[1] !== py ||
-        this.lastSpotShadowPosition[2] !== pz ||
-        this.lastSpotShadowDirection[0] !== dx ||
-        this.lastSpotShadowDirection[1] !== dy ||
-        this.lastSpotShadowDirection[2] !== dz ||
-        this.lastSpotShadowOuterAngle !== spot.outerAngle ||
-        shadowCastersChanged;
-      if (spotCacheInvalid) {
-        this.spotShadowManager.update(spot);
-        needsSpotShadowRender = true;
-        this.spotShadowCacheValid = true;
-        this.lastSpotShadowSettingsRevision =
-          this.spotShadowManager.settingsRevision;
-        this.lastSpotShadowPosition[0] = px;
-        this.lastSpotShadowPosition[1] = py;
-        this.lastSpotShadowPosition[2] = pz;
-        this.lastSpotShadowDirection[0] = dx;
-        this.lastSpotShadowDirection[1] = dy;
-        this.lastSpotShadowDirection[2] = dz;
-        this.lastSpotShadowOuterAngle = spot.outerAngle;
-      }
-    } else {
-      // 无主聚光灯或关闭时下次开启必定重建
-      this.spotShadowCacheValid = false;
+    // 插件在此阶段准备各自逐帧状态（例如 SpotShadow 的缓存判断与 Frame 数据）。
+    for (const { plugin, api } of this.plugins.values()) {
+      plugin.prepareFrame?.(api, { shadowCastersChanged }, this);
     }
 
     // 2. 上传动态点光源与聚光灯数组
@@ -625,13 +584,17 @@ export class ForwardRenderer {
       ],
       44,
     );
-    // 聚光灯阴影：x = enabled（仅 spotLights[0]），y = 1 / mapSize，z = 归一化 bias。
-    this.frameUBO.set(this.spotShadowManager.camera.viewProjectionMatrix, 48);
+    // 通用 secondary shadow 帧（当前由 SpotShadow 插件提供；未安装时关闭并写入单位矩阵）。
+    const secondaryShadow = this.secondaryShadowFrame;
+    this.frameUBO.set(
+      secondaryShadow?.viewProjectionMatrix ?? IDENTITY_MAT4,
+      48,
+    );
     this.frameUBO.set(
       [
-        spotShadowActive ? 1 : 0,
-        this.spotShadowManager.texelSize,
-        this.spotShadowManager.depthBias,
+        secondaryShadow?.enabled ? 1 : 0,
+        secondaryShadow?.texelSize ?? 0,
+        secondaryShadow?.depthBias ?? 0,
         0,
       ],
       64,
@@ -640,9 +603,8 @@ export class ForwardRenderer {
 
     const encodeStart = performance.now();
     const encoder = this.device.createCommandEncoder();
-    this.gpuProfiler?.beginFrame();
+    this.timingProfiler?.beginFrame();
 
-    const bloomActive = this.bloomEnabled && this.bloomStrength > 0;
     const passContext: ForwardPassContext = {
       encoder,
       device: this.device,
@@ -655,40 +617,34 @@ export class ForwardRenderer {
       scene,
       camera,
       stats,
-      timing: this.gpuProfiler
+      timing: this.timingProfiler
         ? {
             start: (label) =>
-              this.gpuProfiler?.mark(encoder, `${label}:start`),
-            end: (label) => this.gpuProfiler?.mark(encoder, `${label}:end`),
+              this.timingProfiler?.mark(encoder, `${label}:start`),
+            end: (label) =>
+              this.timingProfiler?.mark(encoder, `${label}:end`),
           }
         : undefined,
       gpu: this.gpu,
       pipelineCache: this.pipelineCache,
       batcher: this.batcher,
       shadowManager: this.shadowManager,
-      spotShadowManager: this.spotShadowManager,
       opaqueBatches,
       transparentBatches,
       shadowBatches,
       needsDirectionalShadow: needsShadowRender,
-      needsSpotShadow: needsSpotShadowRender,
-      spotShadowActive,
-      bloomActive,
-      bloomThreshold: this.bloomThreshold,
-      bloomRadius: this.bloomRadius,
-      bloomStrength: this.bloomStrength,
       exposure: this.exposure,
-      bloomView: bloomActive ? this.bloomPass.bloomView : null,
+      preTonemapAdditive: { view: null, strength: 0 },
       clearColor: this.clearColor,
       frameBindGroup: this.frameBindGroup,
-      skybox: this.skybox,
+      environment: this.environment,
       drawBatchList: (pass, batches) => this.drawBatchList(pass, batches),
     };
     this.passGraph.execute(passContext);
 
     this.device.queue.submit([encoder.finish()]);
-    if (this.gpuProfiler) {
-      this.pendingGpuTiming = this.gpuProfiler.endFrame();
+    if (this.timingProfiler) {
+      this.pendingFrameTiming = this.timingProfiler.endFrame();
     }
 
     const renderEnd = performance.now();
@@ -705,8 +661,20 @@ export class ForwardRenderer {
 
   /** 画布尺寸变化（GPUContext.resize）后懒重建 HDR 颜色目标。 */
   private syncHDRTargetSize(): void {
-    this.hdrTarget.resize(this.gpu.canvas.width, this.gpu.canvas.height);
-    this.bloomPass.resize(this.gpu.canvas.width, this.gpu.canvas.height);
+    const resized = this.hdrTarget.resize(
+      this.gpu.canvas.width,
+      this.gpu.canvas.height,
+    );
+    if (resized) {
+      for (const { plugin, api } of this.plugins.values()) {
+        plugin.onResize?.(
+          api,
+          this.gpu.canvas.width,
+          this.gpu.canvas.height,
+          this,
+        );
+      }
+    }
   }
 
   /**
@@ -747,18 +715,25 @@ export class ForwardRenderer {
     }
     this.spotLightStorage.upload();
 
-    const activeEnvView = this.skybox
-      ? this.skybox.cubeView
+    const activeEnvView = this.environment
+      ? this.environment.cubeView
       : this.fallbackEnvView;
-    const activeEnvSampler = this.skybox
-      ? this.skybox.sampler
+    const activeEnvSampler = this.environment
+      ? this.environment.sampler
       : this.fallbackEnvSampler;
+    const secondaryShadowView =
+      this.secondaryShadowFrame?.depthView ?? this.shadowManager.depthView;
+    const secondaryShadowSampler =
+      this.secondaryShadowFrame?.sampler ?? this.shadowManager.sampler;
 
     if (
       !this.frameBindGroup ||
       this.lastPointBufferRef !== this.pointLightStorage.rawBuffer ||
       this.lastSpotBufferRef !== this.spotLightStorage.rawBuffer ||
-      this.lastEnvViewRef !== activeEnvView
+      this.lastEnvViewRef !== activeEnvView ||
+      this.lastEnvSamplerRef !== activeEnvSampler ||
+      this.lastSecondaryShadowViewRef !== secondaryShadowView ||
+      this.lastSecondaryShadowSamplerRef !== secondaryShadowSampler
     ) {
       this.frameBindGroup = this.device.createBindGroup({
         label: "ForwardRenderer @group(0) bindGroup",
@@ -774,13 +749,16 @@ export class ForwardRenderer {
           { binding: 4, resource: { buffer: this.spotLightStorage.rawBuffer } },
           { binding: 5, resource: activeEnvView },
           { binding: 6, resource: activeEnvSampler },
-          { binding: 7, resource: this.spotShadowManager.depthView },
-          { binding: 8, resource: this.spotShadowManager.sampler },
+          { binding: 7, resource: secondaryShadowView },
+          { binding: 8, resource: secondaryShadowSampler },
         ],
       });
       this.lastPointBufferRef = this.pointLightStorage.rawBuffer;
       this.lastSpotBufferRef = this.spotLightStorage.rawBuffer;
       this.lastEnvViewRef = activeEnvView;
+      this.lastEnvSamplerRef = activeEnvSampler;
+      this.lastSecondaryShadowViewRef = secondaryShadowView;
+      this.lastSecondaryShadowSamplerRef = secondaryShadowSampler;
     }
 
   }
@@ -950,11 +928,13 @@ export class ForwardRenderer {
   }
 
   destroy(): void {
+    for (const id of [...this.plugins.keys()].reverse()) {
+      this.uninstallPlugin(id);
+    }
     this.passGraph.dispose();
-    this.gpuProfiler?.destroy();
-    this.gpuProfiler = null;
-    this.pendingGpuTiming = null;
-    this.bloomPass.destroy();
+    this.timingProfiler?.destroy();
+    this.timingProfiler = null;
+    this.pendingFrameTiming = null;
     this.tonemapPass.destroy();
     this.hdrTarget.destroy();
     this.frameUBO.destroy();
@@ -962,8 +942,8 @@ export class ForwardRenderer {
     this.spotLightStorage.destroy();
     this.batcher.destroy();
     this.shadowManager.destroy();
-    this.spotShadowManager.destroy();
-    this.skybox?.destroy();
+    this.environment?.destroy?.();
+    this.environment = null;
     this.fallbackEnvTexture.destroy();
   }
 }

@@ -1,10 +1,15 @@
 import type { GPUContext } from "../core/GPUContext";
 import type { PipelineCache } from "../core/PipelineCache";
-import type { Skybox } from "../scene/Skybox";
 import type { RenderPassContext } from "./RenderPass";
+import type { RenderEnvironment } from "./RendererPlugin";
 import type { SceneBatcher, RenderBatch } from "./SceneBatcher";
 import type { ShadowMapManager } from "./ShadowMapManager";
-import type { SpotShadowMapManager } from "./SpotShadowMapManager";
+
+/** Mutable per-frame slot filled by a post-process plugin before Tonemap runs. */
+export interface PreTonemapAdditiveState {
+  view: GPUTextureView | null;
+  strength: number;
+}
 
 /** ForwardRenderer-specific per-frame state and services exposed to ordered render passes. */
 export interface ForwardPassContext extends RenderPassContext {
@@ -12,21 +17,15 @@ export interface ForwardPassContext extends RenderPassContext {
   readonly pipelineCache: PipelineCache;
   readonly batcher: SceneBatcher;
   readonly shadowManager: ShadowMapManager;
-  readonly spotShadowManager: SpotShadowMapManager;
   readonly opaqueBatches: RenderBatch[];
   readonly transparentBatches: RenderBatch[];
   readonly shadowBatches: RenderBatch[];
   readonly needsDirectionalShadow: boolean;
-  readonly needsSpotShadow: boolean;
-  readonly spotShadowActive: boolean;
-  readonly bloomActive: boolean;
-  readonly bloomThreshold: number;
-  readonly bloomRadius: number;
-  readonly bloomStrength: number;
   readonly exposure: number;
-  readonly bloomView: GPUTextureView | null;
+  /** Additive HDR texture sampled by the core tonemap before ACES; Bloom plugin fills this. */
+  readonly preTonemapAdditive: PreTonemapAdditiveState;
   readonly clearColor: GPUColorDict;
   readonly frameBindGroup: GPUBindGroup | null;
-  readonly skybox: Skybox | null;
+  readonly environment: RenderEnvironment | null;
   drawBatchList(pass: GPURenderPassEncoder, batches: RenderBatch[]): void;
 }

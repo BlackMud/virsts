@@ -7,8 +7,10 @@ import { Mesh } from "../../../src/scene/Mesh.ts";
 import { Geometry } from "../../../src/scene/Geometry.ts";
 import { PerspectiveCamera } from "../../../src/scene/Camera.ts";
 import { BasicMaterial } from "../../../src/scene/Material.ts";
-import { Skybox } from "../../../src/scene/Skybox.ts";
-import type { GpuFrameTimings } from "../../../src/renderer/GpuTimestampProfiler.ts";
+import {
+  installDefaultPlugins,
+  type GpuFrameTimings,
+} from "../../../src/plugins/index.ts";
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -54,7 +56,7 @@ runScenario(async ({ check, data }) => {
 
   const renderer = new ForwardRenderer(gpu);
   renderer.batcher.frustumCulling = false;
-  renderer.skybox = Skybox.createProceduralSky(device, 64);
+  const { devtools } = installDefaultPlugins(renderer, { skyboxSize: 64 });
   const scene = new Node3D();
   const camera = new PerspectiveCamera(60, gpu.aspect, 0.1, 100);
   camera.setPosition(0, 2.5, 10).lookAt(0, 0, 0);
@@ -100,14 +102,14 @@ runScenario(async ({ check, data }) => {
 
   const renderFrame = async () => {
     renderer.render(scene, camera);
-    const timing = await renderer.readGpuTiming();
+    const timing = await devtools.readGpuTiming();
     await device.queue.onSubmittedWorkDone();
     return { timing, stats: { ...renderer.stats } };
   };
 
   // 预热（含管线编译 / 首帧阴影图生成）；预热后再开启 profiler。
   for (let i = 0; i < 4; i++) await renderFrame();
-  check("ForwardRenderer.enableGpuTiming() succeeds with timestamp-query device", renderer.enableGpuTiming(true));
+  check("Devtools enableGpuTiming() succeeds with timestamp-query device", devtools.enableGpuTiming(true));
 
   device.pushErrorScope("validation");
   const staticSamples: GpuFrameTimings[] = [];

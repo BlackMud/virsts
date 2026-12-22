@@ -13,7 +13,7 @@ import {
   PBRMaterial,
 } from "../../../src/scene/Material.ts";
 import { Texture2D } from "../../../src/core/Texture.ts";
-import { Skybox } from "../../../src/scene/Skybox.ts";
+import { installDefaultPlugins } from "../../../src/plugins/index.ts";
 
 runScenario(async ({ check, data }) => {
   const canvas = document.createElement("canvas");
@@ -41,6 +41,7 @@ runScenario(async ({ check, data }) => {
   const occTex = makeTex([255, 255, 255, 255], "gpu-test-occlusion");
 
   const renderer = new ForwardRenderer(gpu);
+  const { bloom } = installDefaultPlugins(renderer, { skyboxSize: 32 });
   const scene = new Node3D();
   const camera = new PerspectiveCamera(60, gpu.aspect, 0.1, 100);
   camera.setPosition(0, 1.6, 8).lookAt(0, 0, 0);
@@ -69,8 +70,6 @@ runScenario(async ({ check, data }) => {
     meshes.push(mesh);
     scene.add(mesh);
   });
-  renderer.skybox = Skybox.createProceduralSky(device, 32);
-
   const renderFrame = async () => {
     renderer.render(scene, camera);
     await device.queue.onSubmittedWorkDone();
@@ -132,9 +131,9 @@ runScenario(async ({ check, data }) => {
   renderer.sortOpaqueBatches = true;
   check("sortOpaqueBatches=false still renders without validation error", unsorted.mainDrawCalls === 7 && uncaptured.length === 0, unsorted);
 
-  renderer.bloomEnabled = false;
+  bloom.enabled = false;
   const noBloom = await renderFrame();
-  renderer.bloomEnabled = true;
+  bloom.enabled = true;
   check(
     "bloomEnabled=false skips Bloom passes and uses only Tonemap (postProcessDrawCalls=1)",
     noBloom.postProcessDrawCalls === 1 && noBloom.mainDrawCalls === 7 && uncaptured.length === 0,

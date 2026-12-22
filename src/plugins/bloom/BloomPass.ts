@@ -1,8 +1,8 @@
-import { UniformBuffer } from "../core/buffer";
-import { PipelineCache } from "../core/PipelineCache";
-import { RenderTarget } from "../core/RenderTarget";
-import bloomExtractShaderCode from "../shaders/bloomExtract.wgsl?raw";
-import bloomBlurShaderCode from "../shaders/bloomBlur.wgsl?raw";
+import { UniformBuffer } from "../../core/buffer";
+import { PipelineCache } from "../../core/PipelineCache";
+import { RenderTarget } from "../../core/RenderTarget";
+import bloomExtractShaderCode from "./shaders/bloomExtract.wgsl?raw";
+import bloomBlurShaderCode from "./shaders/bloomBlur.wgsl?raw";
 
 export interface BloomRenderSettings {
   threshold: number;

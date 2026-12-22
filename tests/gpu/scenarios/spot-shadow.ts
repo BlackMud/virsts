@@ -2,6 +2,7 @@
 import { runScenario } from "../harness.ts";
 import { GPUContext } from "../../../src/core/GPUContext.ts";
 import { ForwardRenderer } from "../../../src/renderer/ForwardRenderers.ts";
+import { installDefaultPlugins } from "../../../src/plugins/index.ts";
 import { Node3D } from "../../../src/scene/Node3D.ts";
 import { Mesh } from "../../../src/scene/Mesh.ts";
 import { Geometry } from "../../../src/scene/Geometry.ts";
@@ -63,17 +64,18 @@ runScenario(async ({ check, data }) => {
   });
 
   const renderer = new ForwardRenderer(gpu);
+  const { bloom, shadowSpot } = installDefaultPlugins(renderer, { skyboxSize: null });
   renderer.enableShadows = false; // 方向光阴影关闭，只观察聚光灯阴影
-  renderer.spotShadowEnabled = true;
-  renderer.bloomEnabled = false;
+  shadowSpot.enabled = true;
+  bloom.enabled = false;
   renderer.sortOpaqueBatches = false;
   renderer.exposure = 1.0;
   renderer.clearColor = { r: 0.008, g: 0.01, b: 0.018, a: 1.0 };
   renderer.directionalLight.intensity = 0.05;
   renderer.ambientIntensity = 0.04;
-  renderer.spotShadowManager.near = 0.1;
-  renderer.spotShadowManager.far = 30;
-  renderer.spotShadowManager.shadowBias = 0.15;
+  shadowSpot.near = 0.1;
+  shadowSpot.far = 30;
+  shadowSpot.shadowBias = 0.15;
 
   const scene = new Node3D();
   // 三份受光材质都加入场景，确保 PBR / Lambert / Phong 的聚光灯阴影路径都实际执行。
@@ -127,7 +129,7 @@ runScenario(async ({ check, data }) => {
     cached,
   );
 
-  renderer.spotShadowEnabled = false;
+  shadowSpot.enabled = false;
   renderer.render(scene, camera);
   await device.queue.onSubmittedWorkDone();
   const disabledStats = { ...renderer.stats };
@@ -148,7 +150,7 @@ runScenario(async ({ check, data }) => {
     { disabledStats, darkenedPixels, deltaSum },
   );
 
-  renderer.spotShadowEnabled = true;
+  shadowSpot.enabled = true;
   renderer.render(scene, camera);
   const reEnabled = { ...renderer.stats };
   check(

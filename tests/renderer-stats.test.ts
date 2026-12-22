@@ -7,6 +7,7 @@ import { Node3D } from "../src/scene/Node3D.ts";
 import { Mesh } from "../src/scene/Mesh.ts";
 import { Geometry } from "../src/scene/Geometry.ts";
 import { BasicMaterial } from "../src/scene/Material.ts";
+import { createBloomPlugin } from "../src/plugins/bloom/BloomPlugin.ts";
 
 function makeGPU(dev: any): any {
   return {
@@ -49,6 +50,7 @@ function makeGeometry(device: any, attributes = ["position", "normal", "uv"]): G
 test("ForwardRenderer.stats counts main/shadow commands and skips unchanged shadow frames", () => {
   const dev = createFakeDevice();
   const renderer = new ForwardRenderer(makeGPU(dev) as any);
+  const bloom = renderer.installPlugin(createBloomPlugin());
   const scene = new Node3D();
   scene.add(new Mesh(makeGeometry(dev.device), new BasicMaterial()));
   const camera = makeCamera();
@@ -123,13 +125,13 @@ test("ForwardRenderer.stats counts main/shadow commands and skips unchanged shad
   assert.equal(second.pipelineSwitches, 1);
   assert.equal(second.postProcessDrawCalls, 4);
 
-  renderer.bloomEnabled = false;
+  bloom.enabled = false;
   renderer.render(scene, camera);
   const noBloom = { ...renderer.stats };
   assert.equal(noBloom.postProcessDrawCalls, 1, "bloomEnabled=false skips all Bloom passes");
   assert.equal(dev.renderPasses.length, 13, "disabled Bloom adds only HDR main + tonemap passes");
   assert.equal(noBloom.shadowDrawCalls, 0);
-  renderer.bloomEnabled = true;
+  bloom.enabled = true;
 });
 
 test("L2 opaque sorting reduces pipeline switches by grouping actual pipeline variants", () => {
