@@ -1,4 +1,6 @@
 import type { ForwardRenderer } from "../renderer/ForwardRenderers";
+import type { BloomPluginApi } from "../plugins/bloom/BloomPlugin";
+import type { SpotShadowPluginApi } from "../plugins/shadow-spot/SpotShadowPlugin";
 
 /** UI 渲染参数面板与主线程 / Worker 之间同步的完整设置快照。 */
 export interface RenderSettings {
@@ -71,16 +73,19 @@ export function normalizeRenderSettings(input: unknown): RenderSettings {
 }
 
 export function captureRenderSettings(renderer: ForwardRenderer): RenderSettings {
+  const bloom = renderer.getPlugin<BloomPluginApi>("bloom");
+  const spotShadow = renderer.getPlugin<SpotShadowPluginApi>("shadow-spot");
   return {
-    bloomEnabled: renderer.bloomEnabled,
-    bloomThreshold: renderer.bloomThreshold,
-    bloomStrength: renderer.bloomStrength,
-    bloomRadius: renderer.bloomRadius,
+    bloomEnabled: bloom?.enabled ?? DEFAULT_RENDER_SETTINGS.bloomEnabled,
+    bloomThreshold: bloom?.threshold ?? DEFAULT_RENDER_SETTINGS.bloomThreshold,
+    bloomStrength: bloom?.strength ?? DEFAULT_RENDER_SETTINGS.bloomStrength,
+    bloomRadius: bloom?.radius ?? DEFAULT_RENDER_SETTINGS.bloomRadius,
     exposure: renderer.exposure,
     directionalLightIntensity: renderer.directionalLight.intensity,
     ambientIntensity: renderer.ambientIntensity,
     shadowsEnabled: renderer.enableShadows,
-    spotShadowEnabled: renderer.spotShadowEnabled,
+    spotShadowEnabled:
+      spotShadow?.enabled ?? DEFAULT_RENDER_SETTINGS.spotShadowEnabled,
     shadowBias: renderer.shadowManager.shadowBias,
     sortOpaqueBatches: renderer.sortOpaqueBatches,
   };
@@ -91,17 +96,23 @@ export function applyRenderSettings(
   input: unknown,
 ): RenderSettings {
   const settings = normalizeRenderSettings(input);
-  renderer.bloomEnabled = settings.bloomEnabled;
-  renderer.bloomThreshold = settings.bloomThreshold;
-  renderer.bloomStrength = settings.bloomStrength;
-  renderer.bloomRadius = settings.bloomRadius;
+  const bloom = renderer.getPlugin<BloomPluginApi>("bloom");
+  if (bloom) {
+    bloom.enabled = settings.bloomEnabled;
+    bloom.threshold = settings.bloomThreshold;
+    bloom.strength = settings.bloomStrength;
+    bloom.radius = settings.bloomRadius;
+  }
   renderer.exposure = settings.exposure;
   renderer.directionalLight.intensity = settings.directionalLightIntensity;
   renderer.ambientIntensity = settings.ambientIntensity;
   renderer.enableShadows = settings.shadowsEnabled;
-  renderer.spotShadowEnabled = settings.spotShadowEnabled;
   renderer.shadowManager.shadowBias = settings.shadowBias;
-  renderer.spotShadowManager.shadowBias = settings.shadowBias;
+  const spotShadow = renderer.getPlugin<SpotShadowPluginApi>("shadow-spot");
+  if (spotShadow) {
+    spotShadow.enabled = settings.spotShadowEnabled;
+    spotShadow.shadowBias = settings.shadowBias;
+  }
   renderer.sortOpaqueBatches = settings.sortOpaqueBatches;
   return settings;
 }

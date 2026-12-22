@@ -6,7 +6,7 @@ import type { TonemapPass } from "../TonemapPass";
 export class TonemapRenderPass implements RenderPass<ForwardPassContext> {
   public readonly id = "tonemap";
   public readonly label = "HDR tonemap output";
-  public readonly after = ["bloom"];
+  public readonly after = ["main", "bloom"];
   public readonly gpuTimingLabel = "tonemap";
 
   private readonly tonemapPass: TonemapPass;
@@ -16,12 +16,13 @@ export class TonemapRenderPass implements RenderPass<ForwardPassContext> {
   }
 
   public execute(context: ForwardPassContext): void {
+    const additive = context.preTonemapAdditive;
     this.tonemapPass.render(
       context.encoder,
       context.hdrView,
       context.outputView,
-      context.bloomView ?? undefined,
-      context.bloomActive ? context.bloomStrength : 0,
+      additive.view ?? undefined,
+      additive.view ? additive.strength : 0,
       context.exposure,
     );
     context.stats.postProcessDrawCalls += 1;

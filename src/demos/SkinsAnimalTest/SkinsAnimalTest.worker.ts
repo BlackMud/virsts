@@ -17,10 +17,10 @@ import { LambertMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 import { SpotLight } from "../../scene/Light";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
+import { installDefaultPlugins } from "../../plugins";
 import { OrbitControls } from "../../app/controls/OrbitControls";
 import { GLTFLoader } from "../../loader/GLTFLoader";
 import { fitModelToSize } from "../../scene/BoundingBox";
-import { Skybox } from "../../scene/Skybox";
 import { AnimationMixer } from "../../animation/Animation";
 import {
   installWorkerErrorReporting,
@@ -78,15 +78,15 @@ async function initSkinScene(
 
   const renderer = new ForwardRenderer(gpu);
   renderer.clearColor = { r: 0.012, g: 0.016, b: 0.024, a: 1.0 };
-  renderer.skybox = Skybox.createProceduralSky(gpu.device, 256);
+  const plugins = installDefaultPlugins(renderer, { skyboxSize: 256 });
   renderer.directionalLight.setDirection(0.55, 1.0, 0.55);
   renderer.directionalLight.color = [1.0, 0.96, 0.88];
   renderer.directionalLight.intensity = 0.8;
   renderer.ambientIntensity = 0.1;
   renderer.enableShadows = true;
-  renderer.spotShadowEnabled = true;
-  renderer.spotShadowManager.near = 0.1;
-  renderer.spotShadowManager.far = 40;
+  plugins.shadowSpot.enabled = true;
+  plugins.shadowSpot.near = 0.1;
+  plugins.shadowSpot.far = 40;
 
   activeScene = new Node3D();
 

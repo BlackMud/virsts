@@ -3,7 +3,7 @@
  * 每帧在 CommandEncoder 上围绕 Pass 写入成对 timestamp，提交后 resolve 到
  * MAP_READ buffer 并换算成毫秒。只应在启用 "timestamp-query" 的 device 上创建。
  */
-export type GpuFrameTimings = Partial<Record<string, number>>;
+export type GpuFrameTimings = Record<string, number>;
 
 export class GpuTimestampProfiler {
   private readonly device: GPUDevice;

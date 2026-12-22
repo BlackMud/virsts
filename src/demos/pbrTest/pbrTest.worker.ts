@@ -17,10 +17,10 @@ import { Geometry } from "../../scene/Geometry";
 import { PBRMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
+import { installDefaultPlugins } from "../../plugins";
 import { OrbitControls } from "../../app/controls/OrbitControls";
 import { GLTFLoader } from "../../loader/GLTFLoader";
 import { Box3, fitModelToSize } from "../../scene/BoundingBox";
-import { Skybox } from "../../scene/Skybox";
 import helmetUrl from "../../../public/models/DamagedHelmet.glb?url";
 
 const MODEL_SIZE = 2.2;
@@ -102,7 +102,7 @@ async function initPBRDemo(
   const renderer = new ForwardRenderer(gpu);
   // 线性 HDR 清屏色（经 TonemapPass 后近似原来的暗蓝背景）
   renderer.clearColor = { r: 0.0095, g: 0.0111, b: 0.0147, a: 1.0 };
-  renderer.skybox = Skybox.createProceduralSky(gpu.device, 256);
+  installDefaultPlugins(renderer, { skyboxSize: 256 });
 
   // 一盏带阴影的平行光 + 环境光（同时控制 PBR 的 IBL 强度）
   renderer.directionalLight.setDirection(0.75, 1.0, 0.55);

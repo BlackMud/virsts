@@ -12,7 +12,7 @@ npm test
 - 自定义 `wgsl-raw` 插件把 `.wgsl?raw` 按文本模块处理，与 Vite 语义一致；
 - 测试使用 [fake-gpu.ts](./helpers/fake-gpu.ts) 的假 GPUDevice（Buffer / Texture / Sampler / BindGroup / 最小 RenderPass / `device.lost`），不需要浏览器或真实 GPU。
 
-## 当前覆盖（55 tests）
+## 当前覆盖（57 tests）
 
 - `geometry.test.ts`：setAttribute / setIndex / VertexBuffer 校验、Geometry.boundingBox、Box3 fast/precise
 - `buffers.test.ts`：Uint16 索引 4 字节对齐、动态缓冲脏区间 / 扩容重传 / 写入长度校验
@@ -28,11 +28,12 @@ npm test
 - `worker-error-reporting.test.ts`：worker `unhandledrejection` → `{type:"app-error", source, message}`、`reportWorkerError` 与 Error/string/plain-object 格式化
 - `material-specialization.test.ts`：Basic/Lambert/Phong 与 PBR 的贴图 featureKey / override constants、PipelineCache `fragmentConstants` 纳入 key 与规范化、ForwardRenderer 按 map 组合缓存与切回复用管线变体
 - `render-target.test.ts`：`RenderTarget` 默认 rgba16float / usage、resize 不重建不变尺寸、重建销毁旧纹理与 clamp、分配失败回滚、destroy 幂等；ForwardRenderer HDR 目标懒 resize 与 destroy
-- `render-settings.test.ts`：渲染参数默认值 / 非法字段回退 / 数值 clamp；`applyRenderSettings` → `captureRenderSettings` 对 Bloom / exposure / 光照 / 阴影 bias / 排序全字段往返
-- `spot-shadow.test.ts`：fake-GPU 验证 ForwardRenderer 主聚光灯阴影 Pass 首帧 / 静态缓存 / 移动光源与开关失效；SpotShadowMapManager near/far/bias 范围与透视参数
+- `render-settings.test.ts`：渲染参数默认值 / 非法字段回退 / 数值 clamp；`applyRenderSettings` → `captureRenderSettings` 通过 `getPlugin("bloom")` / `getPlugin("shadow-spot")` 对 Bloom / exposure / 光照 / 阴影 bias / 排序全字段往返
+- `spot-shadow.test.ts`：从 `src/plugins/shadow-spot/` 导入 SpotShadowMapManager / createSpotShadowPlugin，fake-GPU 验证插件主聚光灯阴影 Pass 首帧 / 静态缓存 / 移动光源与开关失效；manager near/far/bias 范围与透视参数
 - `skinning.test.ts`：Skeleton `jointWorld × inverseBind`、AnimationMixer LINEAR translation/scale、四元数 slerp rotation、STEP、pause/循环、Geometry joints/weights location 4/5 与 vec4 校验、权重归一化
-- `architecture.test.ts`：扫描 core / scene / renderer / loader / animation / shaders / math 的 import，禁止引用 app / demos / ui / controls / main；验证 Demo Registry 的 id 列表与默认回退
-- `render-pass-graph.test.ts`：RenderPassGraph 的 after/before 拓扑排序、isActive 跳过、GPU timing 标签、重复 id / 循环依赖 / dispose；ForwardRenderer 的公开 passGraph 与 HDR/Bloom 资源 getter、注册在 main→bloom 之间的自定义 Pass 及注销
+- `renderer-plugin.test.ts`：`installDefaultPlugins` 注册第一方插件 API / Pass；重复 id、卸载移除 Pass 并销毁资源；`requiresShadowCasters` / `prepareFrame` / `onResize` 钩子与 uninstall 调用
+- `architecture.test.ts`：扫描 core / scene / renderer / loader / animation / shaders / math 的 import，禁止引用 app / demos / plugins / ui / controls / main；验证 Demo Registry 的 id 列表与默认回退
+- `render-pass-graph.test.ts`：RenderPassGraph 的 after/before 拓扑排序、isActive 跳过、GPU timing 标签、重复 id / 循环依赖 / dispose；ForwardRenderer 公开 passGraph / HDR 资源 getter、注册在 main→bloom 之间的自定义 Pass 及注销；Bloom 插件通过 `preTonemapAdditive` 槽接入 Tonemap
 
 ## 真实 GPU 回归（可选）
 

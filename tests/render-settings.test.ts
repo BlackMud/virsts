@@ -9,19 +9,25 @@ import {
 import type { ForwardRenderer } from "../src/renderer/ForwardRenderers.ts";
 
 function stubRenderer(): ForwardRenderer {
+  const bloom = {
+    enabled: true,
+    threshold: 1.0,
+    strength: 0.35,
+    radius: 1.0,
+  };
+  const spotShadow = { enabled: true, shadowBias: 0.15 };
   return {
-    bloomEnabled: true,
-    bloomThreshold: 1.0,
-    bloomStrength: 0.35,
-    bloomRadius: 1.0,
     exposure: 1.0,
     directionalLight: { intensity: 1.6 },
     ambientIntensity: 0.1,
     enableShadows: true,
-    spotShadowEnabled: true,
     shadowManager: { shadowBias: 0.15 },
-    spotShadowManager: { shadowBias: 0.15 },
     sortOpaqueBatches: true,
+    getPlugin(id: string) {
+      if (id === "bloom") return bloom;
+      if (id === "shadow-spot") return spotShadow;
+      return undefined;
+    },
   } as unknown as ForwardRenderer;
 }
 
@@ -75,5 +81,8 @@ test("applyRenderSettings writes every renderer field and captureRenderSettings 
   assert.deepEqual(captureRenderSettings(renderer), next);
   assert.equal(renderer.directionalLight.intensity, 2.75);
   assert.equal(renderer.shadowManager.shadowBias, 0.45);
-  assert.equal(renderer.spotShadowManager.shadowBias, 0.45);
+  assert.equal(
+    renderer.getPlugin<{ shadowBias: number }>("shadow-spot")!.shadowBias,
+    0.45,
+  );
 });

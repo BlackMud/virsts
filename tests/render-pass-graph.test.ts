@@ -8,6 +8,7 @@ import { Mesh } from "../src/scene/Mesh.ts";
 import { BasicMaterial } from "../src/scene/Material.ts";
 import { PerspectiveCamera } from "../src/scene/Camera.ts";
 import { RenderPassGraph } from "../src/renderer/RenderPassGraph.ts";
+import { installDefaultPlugins } from "../src/plugins/index.ts";
 
 test("RenderPassGraph orders passes by after/before constraints and brackets GPU timing", () => {
   const graph = new RenderPassGraph<any>();
@@ -104,7 +105,7 @@ test("RenderPassGraph skips inactive passes, rejects duplicate/cycle, and dispos
   assert.equal(graph.get("active"), undefined);
 });
 
-test("ForwardRenderer exposes ordered passGraph + public HDR/bloom views and runs a registered custom pass", () => {
+test("ForwardRenderer exposes ordered passGraph + public HDR views and runs a plugin-registered custom pass", () => {
   const dev = createFakeDevice();
   const gpu = {
     device: dev.device,
@@ -114,6 +115,7 @@ test("ForwardRenderer exposes ordered passGraph + public HDR/bloom views and run
     getCurrentColorView: () => ({}),
   };
   const renderer = new ForwardRenderer(gpu as any);
+  const { bloom } = installDefaultPlugins(renderer, { skyboxSize: null });
   const geometry = new Geometry(dev.device);
   geometry.setAttribute(
     "position",
@@ -131,6 +133,7 @@ test("ForwardRenderer exposes ordered passGraph + public HDR/bloom views and run
 
   let runs = 0;
   let sawHdrFormat = "";
+  let sawContext: any = null;
   renderer.registerRenderPass({
     id: "test.after-main",
     after: ["main"],
@@ -138,8 +141,9 @@ test("ForwardRenderer exposes ordered passGraph + public HDR/bloom views and run
     execute(context) {
       runs++;
       sawHdrFormat = context.hdrFormat;
+      sawContext = context;
       assert.equal(context.hdrView, renderer.hdrColorView);
-      assert.equal(context.bloomView, renderer.bloomView);
+      assert.equal(context.preTonemapAdditive.view, null);
     },
   });
   assert.deepEqual(
@@ -154,6 +158,8 @@ test("ForwardRenderer exposes ordered passGraph + public HDR/bloom views and run
   assert.equal(renderer.hdrColorHeight, 240);
   assert.ok(renderer.hdrColorTexture);
   assert.equal(renderer.stats.postProcessDrawCalls, 4);
+  assert.equal(sawContext.preTonemapAdditive.view, bloom.view);
+  assert.equal(sawContext.preTonemapAdditive.strength, 0.35);
 
   assert.equal(renderer.unregisterRenderPass("test.after-main"), true);
   renderer.render(scene, camera);

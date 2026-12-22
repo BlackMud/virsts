@@ -18,8 +18,8 @@ import {
 import { Mesh } from "../../scene/Mesh";
 import { SpotLight } from "../../scene/Light";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
+import { installDefaultPlugins } from "../../plugins";
 import { OrbitControls } from "../../app/controls/OrbitControls";
-import { Skybox } from "../../scene/Skybox";
 import { installWorkerErrorReporting } from "../../app/workerErrorReporting";
 import {
   applyRenderSettings,
@@ -67,7 +67,7 @@ async function initShadowTest(
 
   const renderer = new ForwardRenderer(gpu);
   renderer.clearColor = { r: 0.012, g: 0.014, b: 0.02, a: 1.0 };
-  renderer.skybox = Skybox.createProceduralSky(gpu.device, 256);
+  const plugins = installDefaultPlugins(renderer, { skyboxSize: 256 });
 
   // 方向光只做很弱的补光，并关闭它的阴影：画面阴影只来自主 SpotLight。
   renderer.directionalLight.setDirection(0.6, 1.0, 0.4);
@@ -75,10 +75,10 @@ async function initShadowTest(
   renderer.directionalLight.color = [1.0, 0.96, 0.9];
   renderer.ambientIntensity = 0.06;
   renderer.enableShadows = false;
-  renderer.spotShadowEnabled = true;
-  renderer.spotShadowManager.near = 0.1;
-  renderer.spotShadowManager.far = 30;
-  renderer.spotShadowManager.shadowBias = 0.15;
+  plugins.shadowSpot.enabled = true;
+  plugins.shadowSpot.near = 0.1;
+  plugins.shadowSpot.far = 30;
+  plugins.shadowSpot.shadowBias = 0.15;
 
   activeScene = new Node3D();
 

@@ -8,7 +8,8 @@ import { Mesh } from "../src/scene/Mesh.ts";
 import { Geometry } from "../src/scene/Geometry.ts";
 import { BasicMaterial } from "../src/scene/Material.ts";
 import { SpotLight } from "../src/scene/Light.ts";
-import { SpotShadowMapManager } from "../src/renderer/SpotShadowMapManager.ts";
+import { SpotShadowMapManager } from "../src/plugins/shadow-spot/SpotShadowMapManager.ts";
+import { createSpotShadowPlugin } from "../src/plugins/shadow-spot/SpotShadowPlugin.ts";
 
 function makeGPU(dev: any): any {
   return {
@@ -39,9 +40,10 @@ function makeTriangle(device: any): Geometry {
 test("ForwardRenderer records a main-spot shadow pass, reuses its cache and invalidates on light/setting/caster changes", () => {
   const dev = createFakeDevice();
   const renderer = new ForwardRenderer(makeGPU(dev));
+  const shadowSpot = renderer.installPlugin(createSpotShadowPlugin());
   // 方向光阴影关闭，只验证主聚光灯的透视阴影。
   renderer.enableShadows = false;
-  renderer.bloomEnabled = false;
+  shadowSpot.enabled = true;
   const scene = new Node3D();
   scene.add(new Mesh(makeTriangle(dev.device), new BasicMaterial()));
   const camera = makeCamera();
@@ -58,7 +60,7 @@ test("ForwardRenderer records a main-spot shadow pass, reuses its cache and inva
   assert.equal(dev.renderPasses.filter((p: any) => p.desc.label === "SpotShadowMap Pass").length, 1);
   assert.equal(dev.renderPasses.filter((p: any) => p.desc.label === "ShadowMap Pass").length, 0);
   assert.ok(
-    Math.abs(renderer.spotShadowManager.camera.fov - (outerAngle * 2 * 180) / Math.PI) < 1e-6,
+    Math.abs(shadowSpot.manager.camera.fov - (outerAngle * 2 * 180) / Math.PI) < 1e-6,
     "spot shadow camera fov tracks 2 * outerAngle",
   );
 
@@ -73,14 +75,14 @@ test("ForwardRenderer records a main-spot shadow pass, reuses its cache and inva
   assert.equal(stats.shadowDrawCalls, 1, "moving the main spot light invalidates its shadow pass");
   assert.equal(dev.renderPasses.filter((p: any) => p.desc.label === "SpotShadowMap Pass").length, 2);
 
-  renderer.spotShadowEnabled = false;
+  shadowSpot.enabled = false;
   renderer.render(scene, camera);
   stats = { ...renderer.stats };
   assert.equal(stats.shadowDrawCalls, 0);
   assert.equal(stats.shadowBatches, 1, "opaque caster collection stays available while spot shadow is off");
   assert.equal(dev.renderPasses.filter((p: any) => p.desc.label === "SpotShadowMap Pass").length, 2);
 
-  renderer.spotShadowEnabled = true;
+  shadowSpot.enabled = true;
   renderer.render(scene, camera);
   stats = { ...renderer.stats };
   assert.equal(stats.shadowDrawCalls, 1, "re-enabling forces one fresh spot shadow pass");

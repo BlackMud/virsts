@@ -1,8 +1,8 @@
 import { mat4 } from "wgpu-matrix";
-import { UniformBuffer } from "../core/buffer";
-import { PipelineCache } from "../core/PipelineCache";
-import { PerspectiveCamera } from "./Camera";
-import skyboxShaderCode from "../shaders/skybox.wgsl?raw";
+import { UniformBuffer } from "../../core/buffer";
+import { PipelineCache } from "../../core/PipelineCache";
+import { PerspectiveCamera } from "../../scene/Camera";
+import skyboxShaderCode from "./skybox.wgsl?raw";
 
 export class Skybox {
   public readonly cubeTexture: GPUTexture;
@@ -209,7 +209,7 @@ export class Skybox {
     return new Skybox(device, texture);
   }
 
-  render(
+  renderSkybox(
     pass: GPURenderPassEncoder,
     pipelineCache: PipelineCache,
     camera: PerspectiveCamera,

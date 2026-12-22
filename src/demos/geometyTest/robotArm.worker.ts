@@ -6,6 +6,7 @@ import { Geometry } from "../../scene/Geometry";
 import { BasicMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
+import { installDefaultPlugins } from "../../plugins";
 import { OrbitControls } from "../../app/controls/OrbitControls";
 
 import { installWorkerErrorReporting } from "../../app/workerErrorReporting";
@@ -39,6 +40,7 @@ async function startRobotArm(
   gpu.resize(width, height);
 
   const renderer = new ForwardRenderer(gpu);
+  installDefaultPlugins(renderer, { skyboxSize: null });
   const scene = new Node3D();
 
   camera = new PerspectiveCamera(50, gpu.aspect, 0.1, 100);

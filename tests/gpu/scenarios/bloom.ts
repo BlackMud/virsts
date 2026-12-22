@@ -2,7 +2,7 @@
 import { runScenario } from "../harness.ts";
 import { GPUContext } from "../../../src/core/GPUContext.ts";
 import { PipelineCache } from "../../../src/core/PipelineCache.ts";
-import { BloomPass } from "../../../src/renderer/BloomPass.ts";
+import { BloomPass } from "../../../src/plugins/bloom/BloomPass.ts";
 import { TonemapPass } from "../../../src/renderer/TonemapPass.ts";
 import { floatToHalf } from "../half.ts";
 

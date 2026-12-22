@@ -9,6 +9,7 @@ import { Mesh } from "../../src/scene/Mesh.ts";
 import { Geometry } from "../../src/scene/Geometry.ts";
 import { PerspectiveCamera } from "../../src/scene/Camera.ts";
 import { BasicMaterial } from "../../src/scene/Material.ts";
+import { installDefaultPlugins } from "../../src/plugins/index.ts";
 
 function unitQuad(device: GPUDevice): Geometry {
   return new Geometry(device)
@@ -37,11 +38,12 @@ export async function renderHdrScreenshot(
   gpu.resize(width, height);
   const device = gpu.device;
   const renderer = new ForwardRenderer(gpu);
+  const { bloom } = installDefaultPlugins(renderer, { skyboxSize: null });
   renderer.enableShadows = false;
-  renderer.bloomEnabled = true;
-  renderer.bloomThreshold = 1.0;
-  renderer.bloomStrength = 0.35;
-  renderer.bloomRadius = 1.0;
+  bloom.enabled = true;
+  bloom.threshold = 1.0;
+  bloom.strength = 0.35;
+  bloom.radius = 1.0;
   renderer.sortOpaqueBatches = false;
   renderer.clearColor = { r: 0.0156, g: 0.0194, b: 0.0277, a: 1.0 };
 
@@ -88,8 +90,8 @@ export async function renderHdrScreenshot(
     encoder,
     renderer.hdrColorView,
     targetView,
-    renderer.bloomView,
-    renderer.bloomStrength,
+    bloom.view,
+    bloom.strength,
     renderer.exposure,
   );
   device.queue.submit([encoder.finish()]);

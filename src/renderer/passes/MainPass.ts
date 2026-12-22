@@ -6,7 +6,7 @@ export class MainPass implements RenderPass<ForwardPassContext> {
   public readonly id = "main";
   public readonly label = "HDR main pass";
   public readonly after = ["shadow.directional", "shadow.spot"];
-  public readonly before = ["bloom"];
+  public readonly before = ["bloom", "tonemap"];
   public readonly gpuTimingLabel = "main";
 
   public execute(context: ForwardPassContext): void {
@@ -33,8 +33,8 @@ export class MainPass implements RenderPass<ForwardPassContext> {
 
     context.drawBatchList(pass, context.opaqueBatches);
 
-    if (context.skybox) {
-      context.skybox.render(
+    if (context.environment?.renderSkybox) {
+      context.environment.renderSkybox(
         pass,
         context.pipelineCache,
         context.camera,

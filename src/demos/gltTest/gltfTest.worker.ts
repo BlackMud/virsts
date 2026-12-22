@@ -7,11 +7,11 @@ import { BasicMaterial, LambertMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 import { PointLight, SpotLight } from "../../scene/Light";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
+import { installDefaultPlugins } from "../../plugins";
 import { OrbitControls } from "../../app/controls/OrbitControls";
 import { GLTFLoader } from "../../loader/GLTFLoader";
 import helmetUrl from "../../../public/models/DamagedHelmet.glb?url";
 import { fitModelToSize } from "../../scene/BoundingBox";
-import { Skybox } from "../../scene/Skybox";
 
 import {
   installWorkerErrorReporting,
@@ -92,15 +92,15 @@ async function initGLTFScene(
   const renderer = new ForwardRenderer(gpu);
   // 线性 HDR 清屏色（经 TonemapPass 后近似原来的暗蓝背景）
   renderer.clearColor = { r: 0.012, g: 0.0138, b: 0.0194, a: 1.0 };
-  renderer.skybox = Skybox.createProceduralSky(gpu.device, 256);
+  const plugins = installDefaultPlugins(renderer, { skyboxSize: 256 });
 
   // 1. 配置三点布光：一盏柔和的斜上方平行光 + 两盏彩色环绕点光源
   renderer.directionalLight.setDirection(0.8, 1.0, 0.5);
   renderer.directionalLight.intensity = 0.2;
   renderer.ambientIntensity = 0.04;
   renderer.enableShadows = false;
-  renderer.spotShadowManager.near = 0.1;
-  renderer.spotShadowManager.far = 30;
+  plugins.shadowSpot.near = 0.1;
+  plugins.shadowSpot.far = 30;
   if (pendingSettings) applyRenderSettings(renderer, pendingSettings);
   activeRenderer = renderer;
   self.postMessage({

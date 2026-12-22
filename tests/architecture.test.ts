@@ -22,6 +22,7 @@ const ENGINE_DIRS = [
 const FORBIDDEN_PREFIXES = [
   path.join(SRC_ROOT, "app") + path.sep,
   path.join(SRC_ROOT, "demos") + path.sep,
+  path.join(SRC_ROOT, "plugins") + path.sep,
   path.join(SRC_ROOT, "ui") + path.sep,
   path.join(SRC_ROOT, "controls") + path.sep,
   path.join(SRC_ROOT, "main.ts"),
@@ -50,7 +51,7 @@ function collectRelativeImports(source: string): string[] {
   return specifiers.filter((spec) => spec.startsWith("."));
 }
 
-test("engine directories do not import app, demos, ui, controls or main.ts", () => {
+test("engine directories do not import app, demos, plugins, ui, controls or main.ts", () => {
   const violations: string[] = [];
   for (const dir of ENGINE_DIRS) {
     for (const file of collectSourceFiles(path.join(SRC_ROOT, dir))) {
@@ -69,7 +70,7 @@ test("engine directories do not import app, demos, ui, controls or main.ts", () 
       }
     }
   }
-  assert.deepEqual(violations, [], "engine layer must stay independent from app/demos/UI");
+  assert.deepEqual(violations, [], "engine layer must stay independent from app/demos/plugins/UI");
 });
 
 test("demo registry exposes only registered demo ids and falls back to SkinsAnimalTest", () => {

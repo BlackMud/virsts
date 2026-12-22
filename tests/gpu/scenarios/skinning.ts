@@ -2,6 +2,7 @@
 import { runScenario } from "../harness.ts";
 import { GPUContext } from "../../../src/core/GPUContext.ts";
 import { ForwardRenderer } from "../../../src/renderer/ForwardRenderers.ts";
+import { installDefaultPlugins } from "../../../src/plugins/index.ts";
 import { GLTFLoader } from "../../../src/loader/GLTFLoader.ts";
 import { AnimationMixer } from "../../../src/animation/Animation.ts";
 import { Node3D } from "../../../src/scene/Node3D.ts";
@@ -110,7 +111,8 @@ runScenario(async ({ check, data }) => {
   camera.updateCameraMatrices();
 
   const renderer = new ForwardRenderer(gpu);
-  renderer.bloomEnabled = false;
+  const { bloom } = installDefaultPlugins(renderer, { skyboxSize: null });
+  bloom.enabled = false;
   renderer.enableShadows = true;
   renderer.directionalLight.setDirection(0.6, 1.0, 0.8);
   renderer.directionalLight.intensity = 2.5;

@@ -6,7 +6,7 @@ import { GLTFLoader } from "../../../src/loader/GLTFLoader.ts";
 import { Node3D } from "../../../src/scene/Node3D.ts";
 import { PerspectiveCamera } from "../../../src/scene/Camera.ts";
 import { fitModelToSize } from "../../../src/scene/BoundingBox.ts";
-import { Skybox } from "../../../src/scene/Skybox.ts";
+import { installDefaultPlugins } from "../../../src/plugins/index.ts";
 import { Texture2D } from "../../../src/core/Texture.ts";
 
 runScenario(async ({ check, data }) => {
@@ -38,7 +38,7 @@ runScenario(async ({ check, data }) => {
   camera.setPosition(0, 0.3, 4.0).lookAt(0, 0, 0);
   camera.updateCameraMatrices();
   const renderer = new ForwardRenderer(gpu);
-  renderer.skybox = Skybox.createProceduralSky(device, 32);
+  installDefaultPlugins(renderer, { skyboxSize: 32 });
 
   device.pushErrorScope("validation");
   renderer.render(scene, camera);
