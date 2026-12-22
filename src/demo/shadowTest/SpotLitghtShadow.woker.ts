@@ -10,15 +10,17 @@ import { GPUContext, type RenderCanvas } from "../../core/GPUContext";
 import { Node3D } from "../../scene/Node3D";
 import { PerspectiveCamera } from "../../scene/Camera";
 import { Geometry } from "../../scene/Geometry";
-import { LambertMaterial, PBRMaterial, PhongMaterial } from "../../scene/Material";
+import {
+  LambertMaterial,
+  PBRMaterial,
+  PhongMaterial,
+} from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
 import { SpotLight } from "../../scene/Light";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
 import { OrbitControls } from "../../controls/OrbitControls";
 import { Skybox } from "../../scene/Skybox";
-import {
-  installWorkerErrorReporting,
-} from "../workerErrorReporting";
+import { installWorkerErrorReporting } from "../workerErrorReporting";
 import {
   applyRenderSettings,
   captureRenderSettings,
@@ -82,7 +84,7 @@ async function initShadowTest(
 
   const device = gpu.device;
   const ground = new Mesh(
-    Geometry.createPlane(device, 12, 12),
+    Geometry.createPlane(device, 50, 50),
     new LambertMaterial({ color: [0.58, 0.62, 0.68, 1.0], cullMode: "none" }),
     "聚光灯阴影地面",
   );
