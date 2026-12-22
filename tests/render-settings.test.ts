@@ -18,7 +18,9 @@ function stubRenderer(): ForwardRenderer {
     directionalLight: { intensity: 1.6 },
     ambientIntensity: 0.1,
     enableShadows: true,
+    spotShadowEnabled: true,
     shadowManager: { shadowBias: 0.15 },
+    spotShadowManager: { shadowBias: 0.15 },
     sortOpaqueBatches: true,
   } as unknown as ForwardRenderer;
 }
@@ -33,6 +35,7 @@ test("normalizeRenderSettings falls back for invalid fields and clamps numeric r
     directionalLightIntensity: -1,
     ambientIntensity: 20,
     shadowsEnabled: "yes",
+    spotShadowEnabled: 0,
     shadowBias: -1,
     sortOpaqueBatches: null,
   });
@@ -44,6 +47,7 @@ test("normalizeRenderSettings falls back for invalid fields and clamps numeric r
   assert.equal(normalized.directionalLightIntensity, 0);
   assert.equal(normalized.ambientIntensity, 5);
   assert.equal(normalized.shadowsEnabled, DEFAULT_RENDER_SETTINGS.shadowsEnabled);
+  assert.equal(normalized.spotShadowEnabled, DEFAULT_RENDER_SETTINGS.spotShadowEnabled);
   assert.equal(normalized.shadowBias, 0);
   assert.equal(normalized.sortOpaqueBatches, DEFAULT_RENDER_SETTINGS.sortOpaqueBatches);
 });
@@ -62,6 +66,7 @@ test("applyRenderSettings writes every renderer field and captureRenderSettings 
     directionalLightIntensity: 2.75,
     ambientIntensity: 0.3,
     shadowsEnabled: false,
+    spotShadowEnabled: false,
     shadowBias: 0.45,
     sortOpaqueBatches: false,
   };
@@ -70,4 +75,5 @@ test("applyRenderSettings writes every renderer field and captureRenderSettings 
   assert.deepEqual(captureRenderSettings(renderer), next);
   assert.equal(renderer.directionalLight.intensity, 2.75);
   assert.equal(renderer.shadowManager.shadowBias, 0.45);
+  assert.equal(renderer.spotShadowManager.shadowBias, 0.45);
 });

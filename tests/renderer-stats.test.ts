@@ -100,9 +100,9 @@ test("ForwardRenderer.stats counts main/shadow commands and skips unchanged shad
   );
   assert.ok(frameBindGroups.length > 0);
   for (const desc of frameBindGroups) {
-    assert.equal(desc.entries.length, 7, "frame bind group must include envMap/envSampler + all 5 original entries");
+    assert.equal(desc.entries.length, 9, "frame bind group must include envMap/envSampler + directional shadow + spot shadow bindings");
     const bindings = desc.entries.map((entry: any) => entry.binding).sort((a: number, b: number) => a - b);
-    assert.deepEqual(bindings, [0, 1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(bindings, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
   }
 
   const statsRef = renderer.stats;

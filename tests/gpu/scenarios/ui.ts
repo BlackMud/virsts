@@ -56,7 +56,7 @@ runScenario(async ({ check, data }) => {
       categories.includes("阴影") &&
       categories.includes("渲染选项") &&
       panelRanges.length === 7 &&
-      panelChecks.length === 3,
+      panelChecks.length === 4,
     { categories, ranges: panelRanges.length, toggles: panelChecks.length },
   );
 
@@ -124,6 +124,7 @@ runScenario(async ({ check, data }) => {
       directionalLightIntensity: 2.5,
       ambientIntensity: 0.2,
       shadowsEnabled: false,
+      spotShadowEnabled: false,
       shadowBias: 0.3,
       sortOpaqueBatches: false,
     },
@@ -132,6 +133,7 @@ runScenario(async ({ check, data }) => {
     "worker settings snapshot updates the panel without echoing",
     strengthInput?.value === "0.6" &&
       bloomToggle?.checked === false &&
+      panel?.querySelector<HTMLInputElement>('input[data-setting="spotShadowEnabled"]')?.checked === false &&
       panel?.querySelector<HTMLInputElement>('input[data-setting="exposure"]')?.value === "1.4" &&
       fake.messages.length === snapshotEchoCount,
     { bloomStrength: strengthInput?.value, messages: fake.messages.length },

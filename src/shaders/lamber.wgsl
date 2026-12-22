@@ -1,5 +1,5 @@
 // 统一共享频段 gorup(0) binding(0) uniformBuffer
-// 总共48个float32 大小192字节
+// 总共68个float32 大小272字节（含主聚光灯阴影矩阵与参数）
 struct FrameUniforms {
     viewProj: mat4x4<f32>, //视图投影矩阵  16 
     lightViewProj: mat4x4<f32>, //正交相机投影矩阵 16
@@ -7,6 +7,8 @@ struct FrameUniforms {
     dirLightDirAndIntensity: vec4<f32>, //平行光向量和强度 4
     dirLightColorAndAmbient: vec4<f32>, //平行光颜色和环境光亮度 4
     spotLightCountAndFlags: vec4<f32>, // x = 聚光灯数量, y = 阴影开关 (1 开启 / 0 关闭), z = 1 / mapSize, w = 阴影深度 bias
+    spotLightViewProj: mat4x4<f32>, // 主聚光灯透视阴影矩阵
+    spotShadowParams: vec4<f32>, // x = 聚光灯阴影开关, y = 1 / mapSize, z = 深度 bias, w 保留
 }
 
 // 点光源
@@ -44,6 +46,10 @@ var shadowMap: texture_depth_2d;
 var shadowSampler: sampler_comparison;
 @group(0) @binding(4)
 var<storage, read> spotLights: array<SpotLight>;
+@group(0) @binding(7)
+var spotShadowMap: texture_depth_2d;
+@group(0) @binding(8)
+var spotShadowSampler: sampler_comparison;
 
 @group(1) @binding(0)
 var<uniform> mat: MaterialUniforms;
@@ -133,6 +139,39 @@ fn calcShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
     return select(shadow, 1.0, outOfBounds);
 }
 
+// 主聚光灯的透视深度阴影（3x3 PCF），只对 spotLights[0] 生效。
+fn calcSpotShadow(worldPos: vec3<f32>, N: vec3<f32>, L: vec3<f32>) -> f32 {
+    if (frame.spotShadowParams.x < 0.5) {
+        return 1.0;
+    }
+    let lightClip = frame.spotLightViewProj * vec4<f32>(worldPos, 1.0);
+    let ndc = lightClip.xyz / lightClip.w;
+    let shadowUV = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let texelSize = frame.spotShadowParams.y;
+    let biasScale = frame.spotShadowParams.z;
+    let bias = max(biasScale * (1.0 - dot(N, L)), biasScale * 0.2);
+    let currentDepth = ndc.z - bias;
+
+    var visibility = 0.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let offset = vec2<f32>(f32(x), f32(y)) * texelSize;
+            visibility += textureSampleCompare(
+                spotShadowMap,
+                spotShadowSampler,
+                shadowUV + offset,
+                currentDepth,
+            );
+        }
+    }
+    let shadow = visibility / 9.0;
+    let outOfBounds = lightClip.w <= 0.0
+        || shadowUV.x < 0.0 || shadowUV.x > 1.0
+        || shadowUV.y < 0.0 || shadowUV.y > 1.0
+        || ndc.z < 0.0 || ndc.z > 1.0;
+    return select(shadow, 1.0, outOfBounds);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var albedo = mat.baseColor * in.instanceColor; //计算材质的基础底色
@@ -180,12 +219,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let spotDir = normalize(spot.dirAndInnerCos.xyz);
         let theta = dot(-L, spotDir);
         let coneFactor = smoothstep(spot.colorAndOuterCos.w, spot.dirAndInnerCos.w, theta);
+        let spotShadow = calcSpotShadow(in.worldPos, N, L);
 
         if coneFactor > 0.0 {
             let diff = max(dot(N, L), 0.0);
             let attenuation = spot.posAndIntensity.w / (1.0 + 0.05 * dist + 0.01 * dist * dist);
             let radiance = spot.colorAndOuterCos.rgb * attenuation * coneFactor;
-            totalLight += albedo.rgb * radiance * diff;
+            let shadowMask = select(1.0, spotShadow, i == 0u);
+            totalLight += albedo.rgb * radiance * diff * shadowMask;
         }
     }
 

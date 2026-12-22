@@ -21,6 +21,7 @@ GPU_TEST_BROWSER="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" 
 | `bloom` | `BloomPass` 8×8 HDR 亮块 + Tonemap 像素回读：3 个 Bloom Pass、暗邻像素被提亮（26→201）、高阈值完全抑制光晕、关闭 Bloom 路径与无 Bloom 参考一致；无 validation error |
 | `visual` | 真实 `ForwardRenderer` 32×32 HDR 目标像素回读：不透明 Basic 色 (0.5,0.25,0.1)、透明 0.5 alpha 线性混合 (0.35,0.325,0.45)、Tonemap 端到端匹配 sRGB 186/182/201、阴影开启使 21 个像素变暗且总亮度下降；无 validation error |
 | `screenshots` | 160×120 golden PNG `hdr-bloom.png` 容差对比：HDR + Bloom + 透明混合 + clearColor，要求 meanAbsDiff≤2、maxDiff≤64、diff>16 的像素≤0.5%；`npm run test:gpu -- screenshots --update-golden` 可重新生成 golden |
+| `spot-shadow` | 主聚光灯透视阴影真实 GPU 回归：64×64 HDR 回读显示 200 个像素被阴影变暗；方向光关闭时仅跑 SpotShadowMap Pass、静态帧缓存复用、关闭/重开/移动主光源失效、方向光+聚光灯双 Pass 共 6 draw；PBR/Lambert/Phong 均实际执行 |
 | `ui` | 真实浏览器 DOM + FakeWorker 动态导入 `main.ts`：pointerdown/move/cancel 与 right pan/lostpointercapture 复位、worker error/messageerror/app-error toast、拖入 .glb、File.arrayBuffer 失败 toast、GPU device-lost 浮层；另覆盖 RenderSettingsPanel 分类/折叠/滑块消息/开关联动/重置/快照同步 |
 | `benchmark` | 64 个共享 Geometry+Material 实例 + 12 个不同批组合的不透明物体 + 6 个透明物体；关视锥剔除；预热 4 帧后测 30 帧，并做 `sortOpaqueBatches` on/off A/B；输出 `renderer.stats` 中位数 |
 | `gpu-timing` | `timestamp-query` 实测 GPU Pass 毫秒：静态帧 main/bloom/tonemap；每帧移动 caster 后包含 shadow；需要设备支持 timestamp-query，不支持时跳过 |

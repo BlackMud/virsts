@@ -12,7 +12,7 @@ npm test
 - 自定义 `wgsl-raw` 插件把 `.wgsl?raw` 按文本模块处理，与 Vite 语义一致；
 - 测试使用 [fake-gpu.ts](./helpers/fake-gpu.ts) 的假 GPUDevice（Buffer / Texture / Sampler / BindGroup / 最小 RenderPass / `device.lost`），不需要浏览器或真实 GPU。
 
-## 当前覆盖（43 tests）
+## 当前覆盖（45 tests）
 
 - `geometry.test.ts`：setAttribute / setIndex / VertexBuffer 校验、Geometry.boundingBox、Box3 fast/precise
 - `buffers.test.ts`：Uint16 索引 4 字节对齐、动态缓冲脏区间 / 扩容重传 / 写入长度校验
@@ -28,6 +28,7 @@ npm test
 - `material-specialization.test.ts`：Basic/Lambert/Phong 与 PBR 的贴图 featureKey / override constants、PipelineCache `fragmentConstants` 纳入 key 与规范化、ForwardRenderer 按 map 组合缓存与切回复用管线变体
 - `render-target.test.ts`：`RenderTarget` 默认 rgba16float / usage、resize 不重建不变尺寸、重建销毁旧纹理与 clamp、分配失败回滚、destroy 幂等；ForwardRenderer HDR 目标懒 resize 与 destroy
 - `render-settings.test.ts`：渲染参数默认值 / 非法字段回退 / 数值 clamp；`applyRenderSettings` → `captureRenderSettings` 对 Bloom / exposure / 光照 / 阴影 bias / 排序全字段往返
+- `spot-shadow.test.ts`：fake-GPU 验证 ForwardRenderer 主聚光灯阴影 Pass 首帧 / 静态缓存 / 移动光源与开关失效；SpotShadowMapManager near/far/bias 范围与透视参数
 
 ## 真实 GPU 回归（可选）
 
@@ -37,7 +38,7 @@ npm run test:gpu
 ```
 
 - 场景与基准说明见 [gpu/README.md](./gpu/README.md)；
-- 九个场景：`renderer`（统计/阴影缓存/L2/L3/L4/HDR 输出/Bloom 开关/resize）、`gltf`（真实头盔 + dispose 贴图释放）、`hdr`（ACES+sRGB 像素回读 / alpha 透传 / 高亮 clamp / exposure×2）、`bloom`（Bloom 像素回读：光晕提亮邻像素、高阈值抑制、关闭路径一致）、`visual`（真实 ForwardRenderer HDR 目标像素回读：不透明线性色 / 透明 0.5 alpha 线性混合 / Tonemap 端到端 / 阴影暗像素差异）、`screenshots`（160×120 golden PNG 容差对比：HDR + Bloom + 透明混合 / `--update-golden` 可重建）、`gpu-timing`（timestamp-query 实测 shadow/main/bloom/tonemap GPU 毫秒）、`ui`（pointer/worker/toast DOM 回归 + 渲染参数面板折叠 / 滑块 / 开关 / 重置 / 快照同步）、`benchmark`（多实例/多批次/透明场景 + 排序 A/B）；
+- 十个场景：`renderer`（统计/阴影缓存/L2/L3/L4/HDR 输出/Bloom 开关/resize）、`gltf`（真实头盔 + dispose 贴图释放）、`hdr`（ACES+sRGB 像素回读 / alpha 透传 / 高亮 clamp / exposure×2）、`bloom`（Bloom 像素回读：光晕提亮邻像素、高阈值抑制、关闭路径一致）、`visual`（真实 ForwardRenderer HDR 目标像素回读：不透明线性色 / 透明 0.5 alpha 线性混合 / Tonemap 端到端 / 阴影暗像素差异）、`spot-shadow`（主聚光灯透视阴影：Pass 调度 / 缓存 / 关闭重开 / 移动光源 / 方向光+聚光灯双阴影 / 像素变暗）、`screenshots`（160×120 golden PNG 容差对比：HDR + Bloom + 透明混合 / `--update-golden` 可重建）、`gpu-timing`（timestamp-query 实测 shadow/main/bloom/tonemap GPU 毫秒）、`ui`（pointer/worker/toast DOM 回归 + 渲染参数面板折叠 / 滑块 / 开关 / 重置 / 快照同步）、`benchmark`（多实例/多批次/透明场景 + 排序 A/B）；
 - 需要带可用 WebGPU 的 Chromium 浏览器；本机 Windows Edge 已验证，Linux CI runner 可能需要额外 Vulkan/软件 WebGPU 配置；
 - 失败检查或 validation/uncaptured error 会让命令以非 0 退出；已包含 GPU timestamp-query 基准与 golden PNG 截图对比。
 

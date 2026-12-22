@@ -10,6 +10,7 @@ export interface RenderSettings {
   directionalLightIntensity: number;
   ambientIntensity: number;
   shadowsEnabled: boolean;
+  spotShadowEnabled: boolean;
   shadowBias: number;
   sortOpaqueBatches: boolean;
 }
@@ -23,6 +24,7 @@ export const DEFAULT_RENDER_SETTINGS: Readonly<RenderSettings> = Object.freeze({
   directionalLightIntensity: 1.6,
   ambientIntensity: 0.1,
   shadowsEnabled: true,
+  spotShadowEnabled: true,
   shadowBias: 0.15,
   sortOpaqueBatches: true,
 });
@@ -62,6 +64,7 @@ export function normalizeRenderSettings(input: unknown): RenderSettings {
     ),
     ambientIntensity: readNumber(raw.ambientIntensity, d.ambientIntensity, 0, 5),
     shadowsEnabled: readBoolean(raw.shadowsEnabled, d.shadowsEnabled),
+    spotShadowEnabled: readBoolean(raw.spotShadowEnabled, d.spotShadowEnabled),
     shadowBias: readNumber(raw.shadowBias, d.shadowBias, 0, 2),
     sortOpaqueBatches: readBoolean(raw.sortOpaqueBatches, d.sortOpaqueBatches),
   };
@@ -77,6 +80,7 @@ export function captureRenderSettings(renderer: ForwardRenderer): RenderSettings
     directionalLightIntensity: renderer.directionalLight.intensity,
     ambientIntensity: renderer.ambientIntensity,
     shadowsEnabled: renderer.enableShadows,
+    spotShadowEnabled: renderer.spotShadowEnabled,
     shadowBias: renderer.shadowManager.shadowBias,
     sortOpaqueBatches: renderer.sortOpaqueBatches,
   };
@@ -95,7 +99,9 @@ export function applyRenderSettings(
   renderer.directionalLight.intensity = settings.directionalLightIntensity;
   renderer.ambientIntensity = settings.ambientIntensity;
   renderer.enableShadows = settings.shadowsEnabled;
+  renderer.spotShadowEnabled = settings.spotShadowEnabled;
   renderer.shadowManager.shadowBias = settings.shadowBias;
+  renderer.spotShadowManager.shadowBias = settings.shadowBias;
   renderer.sortOpaqueBatches = settings.sortOpaqueBatches;
   return settings;
 }
