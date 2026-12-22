@@ -240,6 +240,8 @@ npm run dev
   - 默认 PBR 工厂加载 `DamagedHelmet.glb`（五类贴图全部生效），并展示一排不同金属度 / 粗糙度的 PBR 对照球；`src/main.ts` 当前入口指向该 Demo。
 - **GLTF 舞台聚光灯阴影 Demo (`src/demo/gltTest/gltfTest.worker.ts`)**：
   - 5 个头盔克隆沿 X 轴排列并持续旋转，后上方暖白 `SpotLight` 通过 `SpotShadowMapManager` 投射实时透视阴影；阴影随头盔旋转逐帧更新，可用面板“启用聚光灯阴影”开关与“深度偏移 Bias”实时调整（把 `src/main.ts` 的 worker URL 切到 gltfTest 即可查看）。
+- **独立 SpotLight 阴影测试 Demo (`src/demo/shadowTest/SpotLitghtShadow.woker.ts`)**：
+  - 不加载外部模型：Lambert 地板 + PBR 旋转方块 + Phong 蓝球 / Lambert 绿球 / PBR 后场小方块，由一盏缓慢左右扫动的主聚光灯照明并投射 3×3 PCF 透视阴影，物体持续运动让阴影实时变化；支持 OrbitControls、resize、错误上报与渲染参数面板（把 `src/main.ts` 的 worker URL 切到该文件即可查看，默认入口仍为 PBR Demo）。
 
 ---
 
