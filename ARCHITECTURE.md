@@ -18,7 +18,8 @@
                               ▼
 ┌────────────────────────────────────────────────────────────────────┐
 │ 第 3 层：渲染调度层（src/renderer/）                                  │
-│   ForwardRenderers.ts、SceneBatcher.ts、ShadowMapManager.ts           │
+│   ForwardRenderers.ts、SceneBatcher.ts、ShadowMapManager.ts、          │
+│   SpotShadowMapManager.ts                                             │
 │   - 视锥剔除、材质/几何合批、阴影与主 Pass 编排、每帧渲染入口            │
 └────────────────────────────────────────────────────────────────────┘
                               │
@@ -119,6 +120,7 @@
 - `ForwardRenderer`：每帧渲染入口；同步相机 / 光照 / 环境贴图到帧 UBO；按序编排阴影 Pass、主 Pass、天空盒、透明批次。
 - `SceneBatcher`：视锥剔除、按 `(Material, Geometry)` 合批、模型 / 法线矩阵缓存、返回 `RenderBatch` 与阴影批次。
 - `ShadowMapManager`：平行光阴影相机、深度纹理、阴影 Pass 录制。
+- `SpotShadowMapManager`：主聚光灯（`spotLights[0]`）独立透视阴影相机、1024² 深度纹理、Pass 录制与 near/far/bias 设置；与方向光并行，缓存失效由 `ForwardRenderer` 调度。
 - 未来的后处理 / 计算 Pass 调度、渲染特性插件注册等。
 
 **禁止**
@@ -239,6 +241,7 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | GPU timestamp-query 基准 | core（`GPUContext.create` 可选请求 `timestamp-query` + `timestampQueryEnabled`）+ renderer（`GpuTimestampProfiler`、`ForwardRenderer.enableGpuTiming()/readGpuTiming()` 在 Pass 边界写 timestamp）+ `tests/gpu/scenarios/gpu-timing.ts` | 计时是 opt-in，未请求 feature 时 `enableGpuTiming()` 返回 false；profiler 只管理 query set / resolve / map readback，不改变 Pass 逻辑；不支持 feature 的硬件场景 skipped |
 | Golden PNG 截图回归 | `tests/gpu/screenshotScene.ts` + `tests/gpu/scenarios/screenshots.ts` + `tests/gpu/golden/hdr-bloom.png` + runner 的 `/golden/` 与 `--update-golden` 支持 | 测试独立目录，不进入 src 构建；场景消费生产模块 + 真实 HDR/Bloom 目标，仅做容差比较；golden 需显式重建，不影响运行时 |
 | 实时渲染参数面板 | `src/ui/RenderSettingsPanel.ts` + `src/demo/renderSettings.ts` + `main.ts` / PBR & GLTF Worker | UI 面板归类 Bloom / 色调映射 exposure / 光照 / 阴影 / 渲染选项；只通过 `render-settings` 消息改 `ForwardRenderer` 公开字段，Worker 回传快照同步；面板可折叠、恢复默认；不增加引擎层 DOM 依赖 |
+| 主聚光灯实时透视阴影 | renderer（新增 `SpotShadowMapManager.ts`；`ForwardRenderer` 的缓存/双阴影 Pass 调度、Frame UBO 68 floats、binding 7/8、`spotShadowEnabled`；`renderSettings` 与面板开关）+ shaders（`pbr.wgsl` / `lamber.wgsl` / `phong.wgsl` 各自新增 `calcSpotShadow`，不共享 chunk）+ scene（`SpotLight` 既有字段，无新增依赖）+ demo（`gltfTest.worker.ts` 舞台聚光灯）+ tests（fake-GPU `spot-shadow.test.ts` / GPU `spot-shadow.ts`） | 聚光灯阴影仍由 renderer 负责；材质只消费 Frame UBO / 独立深度图 binding 做 3×3 PCF，仅主 `spotLights[0]` 乘阴影；方向光阴影兼容并存，`stats.shadow*` 聚合两套 Pass；无 scene/core 反向依赖、无公共 WGSL chunk / TS 字符串拼接 |
 | L7 真实 GPU 回归 + benchmark（`npm run test:gpu`） | `tests/gpu/`（独立测试目录：runner / scenarios / harness）；场景 import 生产模块，不进入 `src` 构建 | 测试通过公开 API + DOM 驱动，不侵入 core/renderer/scene；headless 浏览器运行真实 GPU 校验，Node 单测仍由 `npm test` 保持快速离线 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。

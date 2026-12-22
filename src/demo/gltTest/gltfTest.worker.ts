@@ -5,7 +5,7 @@ import { PerspectiveCamera } from "../../scene/Camera";
 import { Geometry } from "../../scene/Geometry";
 import { BasicMaterial, LambertMaterial } from "../../scene/Material";
 import { Mesh } from "../../scene/Mesh";
-import { PointLight } from "../../scene/Light";
+import { PointLight, SpotLight } from "../../scene/Light";
 import { ForwardRenderer } from "../../renderer/ForwardRenderers";
 import { OrbitControls } from "../../controls/OrbitControls";
 import { GLTFLoader } from "../../loader/GLTFLoader";
@@ -99,6 +99,8 @@ async function initGLTFScene(
   renderer.directionalLight.intensity = 0.2;
   renderer.ambientIntensity = 0.04;
   renderer.enableShadows = false;
+  renderer.spotShadowManager.near = 0.1;
+  renderer.spotShadowManager.far = 30;
   if (pendingSettings) applyRenderSettings(renderer, pendingSettings);
   activeRenderer = renderer;
   self.postMessage({
@@ -128,6 +130,18 @@ async function initGLTFScene(
   const coolLight = new PointLight([-2.5, -0.5, 0], [0.25, 0.65, 1.0], 0.8);
   renderer.addPointLight(warmLight);
   renderer.addPointLight(coolLight);
+
+  // 主舞台暖白聚光灯：从后上方照向头盔列，实时投射透视阴影（阴影随头盔旋转更新）
+  const stageSpot = new SpotLight(
+    [0, 7, -3.5],
+    [0, -1, 0],
+    [1.0, 0.93, 0.8],
+    4.5,
+    (28 * Math.PI) / 180,
+    (42 * Math.PI) / 180,
+  );
+  stageSpot.lookAt(0, 0.4, 0.2);
+  renderer.addSpotLight(stageSpot);
 
   // 3. 创建两个小发光球体，用来可视化两盏点光源在空间中的实时飞行轨迹
   const lightBulbGeo = Geometry.createSphere(gpu.device, 0.08, 16, 12);
@@ -183,17 +197,6 @@ async function initGLTFScene(
   }
   activeScene.add(helmetRow);
   currentModelRoot = helmetRow;
-
-  // 在高空架设一盏暖白色舞台聚光灯（内角 14°，外角 24°）
-  // const stageSpot = new SpotLight(
-  //   [0, 4.0, 3.5],
-  //   [1, -1, 0],
-  //   [1.0, 0.95, 0.85],
-  //   2.0,
-  //   (14 * Math.PI) / 180,
-  //   (24 * Math.PI) / 180,
-  // );
-  // renderer.addSpotLight(stageSpot);
 
   // 预先算好 30° 方向的单位向量与最大移动距离
   // const angleRad = (30 * Math.PI) / 180; // 30度转弧度

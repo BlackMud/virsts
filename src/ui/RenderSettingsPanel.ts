@@ -14,7 +14,10 @@ type NumericSettingKey =
   | "shadowBias";
 
 type BooleanSettingKey =
-  "bloomEnabled" | "shadowsEnabled" | "sortOpaqueBatches";
+  | "bloomEnabled"
+  | "shadowsEnabled"
+  | "spotShadowEnabled"
+  | "sortOpaqueBatches";
 
 interface NumericConfig {
   key: NumericSettingKey;
@@ -303,7 +306,8 @@ export class RenderSettingsPanel {
       for (const config of LIGHT_SLIDERS) this.addSlider(groupBody, config);
     });
     this.addGroup("阴影", (groupBody) => {
-      this.addToggle(groupBody, "shadowsEnabled", "启用阴影");
+      this.addToggle(groupBody, "shadowsEnabled", "启用平行光阴影");
+      this.addToggle(groupBody, "spotShadowEnabled", "启用聚光灯阴影");
       this.addSlider(groupBody, {
         key: "shadowBias",
         label: "深度偏移 Bias",

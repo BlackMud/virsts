@@ -15,6 +15,7 @@ const worker = new Worker(
   // new URL("./demo/Node3dTest/onlyNode3D.worker.ts", import.meta.url),
   // new URL("./demo/sceneTest.worker.ts", import.meta.url),
   // new URL("./demo/gltTest/gltfTest.worker.ts", import.meta.url),
+  // new URL("./demo/shadowTest/SpotLitghtShadow.woker.ts", import.meta.url),
   new URL("./demo/pbrTest/pbrTest.worker.ts", import.meta.url),
   {
     type: "module",

@@ -15,7 +15,8 @@ import {
 } from "../scene/Geometry";
 import type { Material } from "../scene/Material";
 import { SceneBatcher, type RenderBatch } from "./SceneBatcher";
-import { ShadowMapManager, type ShadowPassStats } from "./ShadowMapManager";
+import { ShadowMapManager } from "./ShadowMapManager";
+import { SpotShadowMapManager } from "./SpotShadowMapManager";
 import { TonemapPass } from "./TonemapPass";
 import { BloomPass } from "./BloomPass";
 import {
@@ -117,6 +118,8 @@ export class ForwardRenderer {
 
   public readonly batcher: SceneBatcher;
   public readonly shadowManager: ShadowMapManager;
+  /** 主聚光灯（spotLights[0]）的透视阴影资源与缓存控制 */
+  public readonly spotShadowManager: SpotShadowMapManager;
 
   // 初始化一个平行光源
   public readonly directionalLight = new DirectionalLight(
@@ -174,6 +177,11 @@ export class ForwardRenderer {
   private lastShadowSettingsRevision = -1;
   private readonly lastShadowDirection = new Float32Array(3);
   private readonly lastShadowTarget = new Float32Array(3);
+  private spotShadowCacheValid = false;
+  private lastSpotShadowSettingsRevision = -1;
+  private readonly lastSpotShadowPosition = new Float32Array(3);
+  private readonly lastSpotShadowDirection = new Float32Array(3);
+  private lastSpotShadowOuterAngle = -1;
 
   private readonly pipelineLayoutCache = new WeakMap<
     GPUBindGroupLayout,
@@ -262,6 +270,12 @@ export class ForwardRenderer {
       this.batcher.modelStorage.bindGroupLayout,
       2048,
     );
+    this.spotShadowManager = new SpotShadowMapManager(
+      this.device,
+      this.pipelineCache,
+      this.batcher.modelStorage.bindGroupLayout,
+      1024,
+    );
 
     this.fallbackEnvTexture = this.device.createTexture({
       label: "Fallback Env CubeMap",
@@ -322,12 +336,22 @@ export class ForwardRenderer {
           texture: { viewDimension: "cube" },
         },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        {
+          binding: 7,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "depth" },
+        },
+        {
+          binding: 8,
+          visibility: GPUShaderStage.FRAGMENT,
+          sampler: { type: "comparison" },
+        },
       ],
     });
 
     this.frameUBO = new UniformBuffer(
       this.device,
-      48,
+      68,
       "ForwardRenderer Frame UBO",
     );
 
@@ -359,6 +383,14 @@ export class ForwardRenderer {
    */
   set enableShadows(val: boolean) {
     this.shadowManager.enabled = val;
+  }
+
+  /** 主聚光灯实时阴影开关（主光源为 spotLights[0]；无 spot 时不生效） */
+  get spotShadowEnabled(): boolean {
+    return this.spotShadowManager.enabled;
+  }
+  set spotShadowEnabled(val: boolean) {
+    this.spotShadowManager.enabled = val;
   }
 
   /**
@@ -393,6 +425,8 @@ export class ForwardRenderer {
     scene.updateWorldMatrix(false, true);
     camera.updateCameraMatrices();
 
+    const spotShadowActive =
+      this.spotShadowEnabled && this.spotLights.length > 0;
     // 1. 收集并上传合批物体变换矩阵（提前以同时得到阴影包围盒与 caster 签名）
     const {
       opaqueBatches,
@@ -403,7 +437,7 @@ export class ForwardRenderer {
     } = this.batcher.prepareBatches(
       scene,
       camera.viewProjectionMatrix,
-      this.shadowManager.enabled,
+      this.shadowManager.enabled || spotShadowActive,
       camera.viewMatrix,
     );
     stats.opaqueBatches = opaqueBatches.length;
@@ -416,7 +450,6 @@ export class ForwardRenderer {
 
     // M10/M11: 仅当影响阴影图的内容变化时更新时间相机/UBO并录制阴影 Pass
     let needsShadowRender = false;
-    let shadowPassStats: ShadowPassStats | null = null;
     if (this.shadowManager.enabled) {
       const direction = this.directionalLight.direction;
       const dirX = direction.at(0) ?? 0.5;
@@ -457,10 +490,51 @@ export class ForwardRenderer {
       this.shadowCacheValid = false;
     }
 
+    // 主聚光灯阴影缓存：光源位置 / 方向 / 外角 / near-far-bias 或任何 caster 变化时重绘
+    let needsSpotShadowRender = false;
+    if (spotShadowActive) {
+      const spot = this.spotLights[0]!;
+      const px = spot.position.at(0) ?? 0;
+      const py = spot.position.at(1) ?? 0;
+      const pz = spot.position.at(2) ?? 0;
+      const dx = spot.direction.at(0) ?? 0;
+      const dy = spot.direction.at(1) ?? -1;
+      const dz = spot.direction.at(2) ?? 0;
+      const spotCacheInvalid =
+        !this.spotShadowCacheValid ||
+        this.lastSpotShadowSettingsRevision !==
+          this.spotShadowManager.settingsRevision ||
+        this.lastSpotShadowPosition[0] !== px ||
+        this.lastSpotShadowPosition[1] !== py ||
+        this.lastSpotShadowPosition[2] !== pz ||
+        this.lastSpotShadowDirection[0] !== dx ||
+        this.lastSpotShadowDirection[1] !== dy ||
+        this.lastSpotShadowDirection[2] !== dz ||
+        this.lastSpotShadowOuterAngle !== spot.outerAngle ||
+        shadowCastersChanged;
+      if (spotCacheInvalid) {
+        this.spotShadowManager.update(spot);
+        needsSpotShadowRender = true;
+        this.spotShadowCacheValid = true;
+        this.lastSpotShadowSettingsRevision =
+          this.spotShadowManager.settingsRevision;
+        this.lastSpotShadowPosition[0] = px;
+        this.lastSpotShadowPosition[1] = py;
+        this.lastSpotShadowPosition[2] = pz;
+        this.lastSpotShadowDirection[0] = dx;
+        this.lastSpotShadowDirection[1] = dy;
+        this.lastSpotShadowDirection[2] = dz;
+        this.lastSpotShadowOuterAngle = spot.outerAngle;
+      }
+    } else {
+      // 无主聚光灯或关闭时下次开启必定重建
+      this.spotShadowCacheValid = false;
+    }
+
     // 2. 上传动态点光源与聚光灯数组
     this.uploadLights();
 
-    // 3. 更新主通道全局 Frame UBO (48 floats)
+    // 3. 更新主通道全局 Frame UBO (68 floats；含主聚光灯 lightVP 与阴影参数)
     this.frameUBO.set(camera.viewProjectionMatrix, 0);
     this.frameUBO.set(this.shadowManager.camera.viewProjectionMatrix, 16);
     this.frameUBO.set(
@@ -502,6 +576,17 @@ export class ForwardRenderer {
       ],
       44,
     );
+    // 聚光灯阴影：x = enabled（仅 spotLights[0]），y = 1 / mapSize，z = 归一化 bias。
+    this.frameUBO.set(this.spotShadowManager.camera.viewProjectionMatrix, 48);
+    this.frameUBO.set(
+      [
+        spotShadowActive ? 1 : 0,
+        this.spotShadowManager.texelSize,
+        this.spotShadowManager.depthBias,
+        0,
+      ],
+      64,
+    );
     this.frameUBO.upload();
 
     const encodeStart = performance.now();
@@ -509,17 +594,33 @@ export class ForwardRenderer {
     this.gpuProfiler?.beginFrame();
 
     // Pass 1: 阴影深度通道（仅缓存失效时录制；否则直接复用现有深度图）
-    if (needsShadowRender) {
+    const hasShadowPasses = needsShadowRender || needsSpotShadowRender;
+    if (hasShadowPasses) {
       this.gpuProfiler?.mark(encoder, "shadow:start");
-      shadowPassStats = this.shadowManager.renderPass(
+    }
+    if (needsShadowRender) {
+      const dirStats = this.shadowManager.renderPass(
         encoder,
         this.batcher.modelStorage,
         shadowBatches,
       );
-      stats.shadowDrawCalls = shadowPassStats.drawCalls;
-      stats.shadowVertexBindCalls = shadowPassStats.vertexBindCalls;
-      stats.shadowIndexBindCalls = shadowPassStats.indexBindCalls;
-      stats.shadowPipelineSwitches = shadowPassStats.pipelineSwitches;
+      stats.shadowDrawCalls += dirStats.drawCalls;
+      stats.shadowVertexBindCalls += dirStats.vertexBindCalls;
+      stats.shadowIndexBindCalls += dirStats.indexBindCalls;
+      stats.shadowPipelineSwitches += dirStats.pipelineSwitches;
+    }
+    if (needsSpotShadowRender) {
+      const spotStats = this.spotShadowManager.renderPass(
+        encoder,
+        this.batcher.modelStorage,
+        shadowBatches,
+      );
+      stats.shadowDrawCalls += spotStats.drawCalls;
+      stats.shadowVertexBindCalls += spotStats.vertexBindCalls;
+      stats.shadowIndexBindCalls += spotStats.indexBindCalls;
+      stats.shadowPipelineSwitches += spotStats.pipelineSwitches;
+    }
+    if (hasShadowPasses) {
       this.gpuProfiler?.mark(encoder, "shadow:end");
     }
 
@@ -680,6 +781,8 @@ export class ForwardRenderer {
           { binding: 4, resource: { buffer: this.spotLightStorage.rawBuffer } },
           { binding: 5, resource: activeEnvView },
           { binding: 6, resource: activeEnvSampler },
+          { binding: 7, resource: this.spotShadowManager.depthView },
+          { binding: 8, resource: this.spotShadowManager.sampler },
         ],
       });
       this.lastPointBufferRef = this.pointLightStorage.rawBuffer;
@@ -861,6 +964,7 @@ export class ForwardRenderer {
     this.spotLightStorage.destroy();
     this.batcher.destroy();
     this.shadowManager.destroy();
+    this.spotShadowManager.destroy();
     this.skybox?.destroy();
     this.fallbackEnvTexture.destroy();
   }
