@@ -122,7 +122,7 @@ runScenario(async ({ check, data }) => {
 
   renderer.render(scene, camera);
   await device.queue.onSubmittedWorkDone();
-  const opaqueHdr = await readHdr(device, (renderer as any).hdrTarget.texture);
+  const opaqueHdr = await readHdr(device, renderer.hdrColorTexture);
   const opaque = opaqueHdr.pixel(16, 16);
   check(
     "opaque Basic quad writes linear HDR values to the offscreen target",
@@ -133,7 +133,7 @@ runScenario(async ({ check, data }) => {
   mesh.material = new BasicMaterial({ transparent: true, color: [0.5, 0.25, 0.1, 0.5] });
   renderer.render(scene, camera);
   await device.queue.onSubmittedWorkDone();
-  const blendedHdr = await readHdr(device, (renderer as any).hdrTarget.texture);
+  const blendedHdr = await readHdr(device, renderer.hdrColorTexture);
   const blended = blendedHdr.pixel(16, 16);
   const expectedBlend = [0.35, 0.325, 0.45, 1];
   check(
@@ -150,7 +150,7 @@ runScenario(async ({ check, data }) => {
   });
   const tonemapPass = new TonemapPass(device, new PipelineCache(device), "rgba8unorm");
   const encode = device.createCommandEncoder();
-  tonemapPass.render(encode, (renderer as any).hdrTarget.view, finalTarget.createView());
+  tonemapPass.render(encode, renderer.hdrColorView, finalTarget.createView());
   device.queue.submit([encode.finish()]);
   await device.queue.onSubmittedWorkDone();
   const final = (await readRgba8(device, finalTarget)).pixel(16, 16);
@@ -174,11 +174,11 @@ runScenario(async ({ check, data }) => {
   shadowCamera.updateCameraMatrices();
   renderer.render(shadowScene, shadowCamera);
   await device.queue.onSubmittedWorkDone();
-  const shadowPixels = await readHdr(device, (renderer as any).hdrTarget.texture);
+  const shadowPixels = await readHdr(device, renderer.hdrColorTexture);
   renderer.enableShadows = false;
   renderer.render(shadowScene, shadowCamera);
   await device.queue.onSubmittedWorkDone();
-  const litPixels = await readHdr(device, (renderer as any).hdrTarget.texture);
+  const litPixels = await readHdr(device, renderer.hdrColorTexture);
   let darkerPixels = 0;
   let shadowLumaSum = 0;
   let litLumaSum = 0;

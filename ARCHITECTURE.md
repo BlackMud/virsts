@@ -120,7 +120,8 @@
 
 **负责**
 
-- `ForwardRenderer`：每帧渲染入口；同步相机 / 光照 / 环境贴图到帧 UBO；按序编排阴影 Pass、主 Pass、天空盒、透明批次。
+- `ForwardRenderer`：每帧渲染入口；同步相机 / 光照 / 环境贴图到帧 UBO，准备批次/阴影缓存，再通过 `RenderPassGraph` 执行已注册 Pass；`registerRenderPass` / `unregisterRenderPass` 提供插件入口，只读 HDR / Bloom getters 暴露资源视图。当前仍保留帧准备、UBO 上传、阴影缓存、管线缓存、合批绘制与统计等职责，后续继续拆。
+- `RenderPass` / `RenderPassGraph` / `ForwardPassContext` / `passes/`（Phase 2）：轻量 FrameGraph 合约；`after`/`before` 软依赖稳定拓扑排序，`isActive` 跳过，`gpuTimingLabel` 做 Pass 级 GPU 计时（同名标签累加），`dispose()` 释放插件资源；内置方向光阴影、主聚光灯阴影、Main、Bloom、Tonemap 五个 Pass。尚未实现 transient RenderTarget 分配/别名、资源读写自动推导与跨 Pass 颜色路由。
 - `SceneBatcher`：视锥剔除、按 `(Material, Geometry)` 合批、模型 / 法线矩阵缓存、返回 `RenderBatch` 与阴影批次。
 - `ShadowMapManager`：平行光阴影相机、深度纹理、阴影 Pass 录制。
 - `SpotShadowMapManager`：主聚光灯（`spotLights[0]`）独立透视阴影相机、1024² 深度纹理、Pass 录制与 near/far/bias 设置；与方向光并行，缓存失效由 `ForwardRenderer` 调度。
@@ -155,7 +156,7 @@
 | `IGPUBuffer` / `IVertexBuffer` / `IIndexBuffer` | core（第 1 层） | ✅ 已有 | 新缓冲 / 顶点来源实现接口即可被 `Geometry` 或 renderer 消费，具体实现可替换 |
 | `Geometry` 工厂 / 属性接口 | scene（第 2 层） | ✅ 已有 | `setAttribute` / `setIndex` / 内置 `createBox` / `createPlane` / `createSphere`；外部可生成自定义几何体再包成 `Mesh`；新增几何类型不必修改 renderer |
 | `Node3D` 子类 / 组合 | scene（第 2 层） | ✅ 已有 | `Mesh`、`Camera`、`Light`（Light 目前是数据对象）等；自定义场景节点可继承 / 组合 |
-| `RenderPassPlugin`（建议） | renderer（第 3 层） | ⏳ 尚未实现 | 未来的后处理 / GPU 粒子 / 阴影扩展建议做成 Pass 插件：在 renderer 层定义接口与注册表，由 `ForwardRenderer` 遍历调用；不要把 Pass 逻辑放进 core 或 scene |
+| `RenderPass` / `RenderPassGraph`（轻量 FrameGraph） | renderer（第 3 层） | ✅ 已有（Phase 2） | `renderer.registerRenderPass(pass)` 注册；`after` / `before` 软依赖稳定拓扑排序，`isActive` 跳过，`gpuTimingLabel` 进行 Pass 级 GPU 计时（同名累加），`dispose()` 释放插件资源；`ForwardPassContext` 暴露 encoder / HDR / depth / output / stats / batches 与 forward services。尚未实现 transient RenderTarget 自动分配/别名、资源读写自动推导与跨 Pass 颜色路由 |
 | `MaterialRegistry` / `AssetLoader` 接口（建议） | loader（第 2 层） | ⏳ 可演进 | 当需要更多材质 / 模型格式插件时，在 loader 层加注册表 / 解析器接口；renderer 永远保持对格式无感 |
 
 **新功能落点示例**
@@ -249,6 +250,7 @@ rg 'from "\.\./(renderer|controls|demo)|from "\.\./\.\./(renderer|controls|demo)
 | 主聚光灯实时透视阴影 | renderer（新增 `SpotShadowMapManager.ts`；`ForwardRenderer` 的缓存/双阴影 Pass 调度、Frame UBO 68 floats、binding 7/8、`spotShadowEnabled`；`renderSettings` 与面板开关）+ shaders（`pbr.wgsl` / `lamber.wgsl` / `phong.wgsl` 各自新增 `calcSpotShadow`，不共享 chunk）+ scene（`SpotLight` 既有字段，无新增依赖）+ demo（`gltfTest.worker.ts` 舞台聚光灯）+ tests（fake-GPU `spot-shadow.test.ts` / GPU `spot-shadow.ts`） | 聚光灯阴影仍由 renderer 负责；材质只消费 Frame UBO / 独立深度图 binding 做 3×3 PCF，仅主 `spotLights[0]` 乘阴影；方向光阴影兼容并存，`stats.shadow*` 聚合两套 Pass；无 scene/core 反向依赖、无公共 WGSL chunk / TS 字符串拼接 |
 | 骨骼蒙皮与关键帧动画（Skeletal Skinning） | scene（新增 `Skeleton.ts`、`Mesh.skin`、`Geometry.hasSkinAttributes` 与 joints/weights 属性）+ animation（`AnimationClip`/`AnimationMixer`/四元数→YXZ）+ loader（skins/animations/JOINTS_0/WEIGHTS_0 解析与权重归一化）+ renderer（`SceneBatcher.skinMatrixStorage` 64B/骨骼、ObjectMatrices 160B+skinParams、`ForwardRenderer` group(3)/vs_skinned pipeline 选择、方向光/聚光灯阴影也蒙皮）+ 四份独立材质与 shadowDepth WGSL 的 `vs_skinned` + `SkinsAnimalTest` Demo + Node/GPU 回归 | 骨骼矩阵由 SceneBatcher 按 Skeleton 去重上传，renderer 只消费 `Mesh.skin` / `Geometry.hasSkinAttributes`；蒙皮顶点直接输出 jointWorld×inverseBind 的世界坐标（不重复乘 Mesh model），direction/spot 阴影共用同一骨骼 storage；`src/animation` 只依赖 scene Node3D，不依赖 renderer/loader；每份 WGSL 独立包含 `vs_skinned`，无公共 chunk / TS 拼接 |
 | Phase 1 应用层与 Demo 拆分 | `src/app/`（main / UI / controls / renderSettings / workerErrorReporting / demoRegistry）+ `src/demos/<DemoName>/` + `tests/architecture.test.ts`；引擎目录不移动 | 应用入口与引擎目录独立；`?demo=` 选择静态 Worker 工厂，默认 `skins-animal`；边界测试禁止 engine import app/demos/ui/controls/main；无渲染行为变化、无新增插件依赖 |
+| Phase 2 RenderPass 合约与 ForwardRenderer Pass 拆分 | renderer（新增 `RenderPass.ts`、`RenderPassGraph.ts`、`ForwardPassContext.ts`、`passes/*`；`ForwardRenderer` 注册 5 个内置 Pass，render() 只做帧准备 + `passGraph.execute`，公开 `registerRenderPass` / `unregisterRenderPass` 与 HDR/Bloom 资源 getters；`GpuTimestampProfiler` 同名标签累加）+ tests（`render-pass-graph.test.ts`、GPU 测试改用公开 getters） | 通用合约定义在 renderer 层，不 import app/demos/loader；5 个 Pass 通过 `ForwardPassContext` 消费 forward services，未改变帧/Pipeline/UBO 排布与 golden 输出；轻量图只做排序/调度，transient resource 和 UBO 拆分留到后续阶段 |
 | L7 真实 GPU 回归 + benchmark（`npm run test:gpu`） | `tests/gpu/`（独立测试目录：runner / scenarios / harness）；场景 import 生产模块，不进入 `src` 构建 | 测试通过公开 API + DOM 驱动，不侵入 core/renderer/scene；headless 浏览器运行真实 GPU 校验，Node 单测仍由 `npm test` 保持快速离线 |
 
 以后完成新的修复 / 重构，可继续在本表追加一行（修复项、所属层、边界影响）。

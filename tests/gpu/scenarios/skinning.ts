@@ -124,7 +124,7 @@ runScenario(async ({ check, data }) => {
   const renderFrame = async (): Promise<{ pixels: Float32Array; shadowDrawCalls: number; shadowBatches: number }> => {
     renderer.render(scene, camera);
     await device.queue.onSubmittedWorkDone();
-    const pixels = await readHdr(device, (renderer as any).hdrTarget.texture);
+    const pixels = await readHdr(device, renderer.hdrColorTexture);
     return {
       pixels,
       shadowDrawCalls: renderer.stats.shadowDrawCalls,

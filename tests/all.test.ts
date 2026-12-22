@@ -16,3 +16,4 @@ import "./render-settings.test.ts";
 import "./spot-shadow.test.ts";
 import "./skinning.test.ts";
 import "./architecture.test.ts";
+import "./render-pass-graph.test.ts";

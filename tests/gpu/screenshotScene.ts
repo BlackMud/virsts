@@ -86,9 +86,9 @@ export async function renderHdrScreenshot(
   const encoder = device.createCommandEncoder();
   tonemap.render(
     encoder,
-    (renderer as any).hdrTarget.view,
+    renderer.hdrColorView,
     targetView,
-    (renderer as any).bloomPass.bloomView,
+    renderer.bloomView,
     renderer.bloomStrength,
     renderer.exposure,
   );
