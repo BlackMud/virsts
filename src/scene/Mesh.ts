@@ -2,10 +2,13 @@ import { Node3D } from "./Node3D";
 import { Geometry } from "./Geometry";
 import { Material } from "./Material";
 import { vec3 } from "wgpu-matrix";
+import type { Skeleton } from "./Skeleton";
 
 export class Mesh extends Node3D {
   public geometry: Geometry;
   public material: Material;
+  /** glTF skin 运行期骨骼（null 表示普通非蒙皮 Mesh；顶点蒙皮由 Skeleton 全局矩阵驱动） */
+  public skin: Skeleton | null = null;
 
   // 每个网格实例独立的染色乘子（默认纯白 [1, 1, 1, 1]，不影响合批！）
   public readonly instanceColor: [number, number, number, number] = [
@@ -44,6 +47,7 @@ export class Mesh extends Node3D {
     copy.instanceColor[1] = this.instanceColor[1];
     copy.instanceColor[2] = this.instanceColor[2];
     copy.instanceColor[3] = this.instanceColor[3];
+    copy.skin = this.skin;
     copy.markDirty();
 
     for (const child of this.children) {

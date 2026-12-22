@@ -6,6 +6,7 @@ import { Material } from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
 import { Frustum } from "../scene/Frustum";
 import { Box3 } from "../scene/BoundingBox";
+import type { Skeleton } from "../scene/Skeleton";
 
 export interface RenderBatch {
   geometry: Geometry;
@@ -16,7 +17,11 @@ export interface RenderBatch {
 
 export class SceneBatcher {
   public readonly modelStorage: DynamicStorageBuffer;
-  private readonly objectDataPack = new Float32Array(36); // 16 model + 16 normalMatrix + 4 baseColor
+  /** 骨骼矩阵 storage：每骨骼 16 floats(64B)，按当前帧每个 Skeleton 去重追加 */
+  public readonly skinMatrixStorage: DynamicStorageBuffer;
+  // 16 model + 16 normalMatrix + 4 baseColor + 4 skinParams(x=skinOffset, y=jointCount)
+  private readonly objectDataPack = new Float32Array(40);
+  private readonly skinOffsetBySkeleton = new Map<Skeleton, number>();
 
   public frustumCulling = true; //开启视锥体剔除功能
   public culledCount = 0; // 记录本帧被视锥体剔除的物体数量（方便性能调试）
@@ -50,6 +55,8 @@ export class SceneBatcher {
   private readonly shadowCasterGeometries: Geometry[] = [];
   private readonly shadowCasterGeometryVersions: number[] = [];
   private shadowCasterCount = 0;
+  /** 本帧是否存在蒙皮 caster：骨骼动画不会改变 Mesh.worldMatrixVersion，需强制刷新阴影 */
+  private hasSkinnedShadowCaster = false;
   private readonly prevShadowCasterMeshes: Mesh[] = [];
   private readonly prevShadowCasterWorldVersions: number[] = [];
   private readonly prevShadowCasterGeometries: Geometry[] = [];
@@ -64,10 +71,17 @@ export class SceneBatcher {
   constructor(device: GPUDevice, initialCapacity = 1024) {
     this.modelStorage = new DynamicStorageBuffer(
       device,
-      144,
+      160,
       initialCapacity,
       false,
       "SceneBatcher Object Matrices",
+    );
+    this.skinMatrixStorage = new DynamicStorageBuffer(
+      device,
+      64,
+      256,
+      false,
+      "SceneBatcher Skin Matrices",
     );
   }
 
@@ -177,6 +191,7 @@ export class SceneBatcher {
     }
     this.transparentMeshes.length = 0;
     this.shadowCasterCount = 0;
+    this.hasSkinnedShadowCaster = false;
     this.shadowBounds.makeEmpty();
     this.hasShadowBounds = false;
 
@@ -199,6 +214,9 @@ export class SceneBatcher {
         // 阴影 caster 与主相机剔除无关：遍历到的所有不透明物体都要计入签名和拟合包围盒。
         // 被主相机剔除的 caster 仍照旧进入 shadowOnlyGroupMap 供阴影 Pass 绘制。
         if (collectShadowCasters && !isTransparent) {
+          if (node.geometry.hasSkinAttributes) {
+            this.hasSkinnedShadowCaster = true;
+          }
           if (!doCull) {
             this.transformBoxFast(
               node.geometry.boundingBox,
@@ -241,10 +259,13 @@ export class SceneBatcher {
     });
 
     this.modelStorage.resetFrame();
+    this.skinMatrixStorage.resetFrame();
+    this.skinOffsetBySkeleton.clear();
     const opaqueBatches = this.buildBatches(this.opaqueGroupMap);
     const transparentBatches = this.buildTransparentBatches(viewMatrix);
     const shadowOnlyBatches = this.buildBatches(this.shadowOnlyGroupMap);
     this.modelStorage.upload();
+    this.skinMatrixStorage.upload();
 
     // 阴影 Pass 需要绘制全部不透明物体：主相机可见的 opaqueBatches + 仅参与阴影的批次。
     // buildBatches 已按顺序为所有物体分配连续的 modelStorage 槽位，因此这里直接拼接即可。
@@ -253,6 +274,10 @@ export class SceneBatcher {
       : opaqueBatches;
 
     this.updateShadowCasterSignature();
+    if (this.hasSkinnedShadowCaster) {
+      // 蒙皮网格的关节世界矩阵每帧可能变化（不体现在 Mesh.worldMatrixVersion 上）
+      this.shadowCastersChanged = true;
+    }
     const shadowBounds =
       this.hasShadowBounds && !this.shadowBounds.isEmpty()
         ? this.shadowBounds
@@ -379,6 +404,29 @@ export class SceneBatcher {
     this.objectDataPack[33] = mesh.instanceColor[1];
     this.objectDataPack[34] = mesh.instanceColor[2];
     this.objectDataPack[35] = mesh.instanceColor[3];
+    let skinOffset = 0;
+    let jointCount = 0;
+    const skin = mesh.skin;
+    if (skin && skin.jointCount > 0) {
+      jointCount = skin.jointCount;
+      const cached = this.skinOffsetBySkeleton.get(skin);
+      if (cached !== undefined) {
+        skinOffset = cached;
+      } else {
+        skin.updateJointMatrices();
+        skinOffset = this.skinMatrixStorage.count;
+        for (let j = 0; j < jointCount; j++) {
+          this.skinMatrixStorage.push(
+            skin.jointMatrices.subarray(j * 16, j * 16 + 16),
+          );
+        }
+        this.skinOffsetBySkeleton.set(skin, skinOffset);
+      }
+    }
+    this.objectDataPack[36] = skinOffset;
+    this.objectDataPack[37] = jointCount;
+    this.objectDataPack[38] = 0;
+    this.objectDataPack[39] = 0;
     return this.modelStorage.push(this.objectDataPack);
   }
 
@@ -453,5 +501,6 @@ export class SceneBatcher {
 
   destroy(): void {
     this.modelStorage.destroy();
+    this.skinMatrixStorage.destroy();
   }
 }

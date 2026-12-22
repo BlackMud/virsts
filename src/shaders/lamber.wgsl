@@ -29,6 +29,7 @@ struct ObjectMatrices {
     model: mat4x4<f32>, // 模型矩阵 
     normalMatrix: mat4x4<f32>, //法线矩阵
     instanceColor: vec4<f32>, // 材质的baseColor
+    skinParams: vec4<f32>, // x = skinMatrix offset, y = joint count
 }
 
 struct MaterialUniforms {
@@ -60,6 +61,8 @@ var baseMap: texture_2d<f32>;
 
 @group(2) @binding(0)
 var<storage, read> objects: array<ObjectMatrices>;
+@group(3) @binding(0)
+var<storage, read> skinMatrices: array<mat4x4<f32>>;
 
 // 编译期特化：无 baseMap 时跳过纹理采样（等价于 1×1 白色兜底采样）
 override hasBaseMap: u32 = 1u;
@@ -96,6 +99,35 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instanceIdx: u32) -> Vertex
             obj.normalMatrix[2].xyz,
         );
     out.worldNormal = TBN * in.normal; //修正还原后的法线向量，用于后续片元着色器中的光照计算
+    out.uv = in.uv;
+    out.instanceColor = obj.instanceColor;
+    return out;
+}
+
+@vertex
+fn vs_skinned(
+    in: VertexInput,
+    @location(4) joints: vec4<f32>,
+    @location(5) weights: vec4<f32>,
+    @builtin(instance_index) instanceIdx: u32,
+) -> VertexOutput {
+    var out: VertexOutput;
+    let obj = objects[instanceIdx];
+    let offset = u32(obj.skinParams.x);
+    let base = vec4<f32>(in.position, 1.0);
+    let m0 = skinMatrices[offset + u32(joints.x)];
+    let m1 = skinMatrices[offset + u32(joints.y)];
+    let m2 = skinMatrices[offset + u32(joints.z)];
+    let m3 = skinMatrices[offset + u32(joints.w)];
+    let skinned = m0 * base * weights.x + m1 * base * weights.y
+        + m2 * base * weights.z + m3 * base * weights.w;
+    out.clipPos = frame.viewProj * skinned;
+    out.worldPos = skinned.xyz;
+    let skinnedNormal = (mat3x3<f32>(m0[0].xyz, m0[1].xyz, m0[2].xyz) * in.normal) * weights.x
+        + (mat3x3<f32>(m1[0].xyz, m1[1].xyz, m1[2].xyz) * in.normal) * weights.y
+        + (mat3x3<f32>(m2[0].xyz, m2[1].xyz, m2[2].xyz) * in.normal) * weights.z
+        + (mat3x3<f32>(m3[0].xyz, m3[1].xyz, m3[2].xyz) * in.normal) * weights.w;
+    out.worldNormal = skinnedNormal;
     out.uv = in.uv;
     out.instanceColor = obj.instanceColor;
     return out;

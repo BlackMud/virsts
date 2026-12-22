@@ -18,6 +18,7 @@ import shadowDepthShaderCode from "../shaders/shadowDepth.wgsl?raw";
  */
 export class SpotShadowMapManager {
   private readonly pipelineCache: PipelineCache;
+  private readonly skinStorage: DynamicStorageBuffer;
   public enabled = true;
   public readonly mapSize: number;
 
@@ -46,9 +47,11 @@ export class SpotShadowMapManager {
     device: GPUDevice,
     pipelineCache: PipelineCache,
     modelBindGroupLayout: GPUBindGroupLayout,
+    skinStorage: DynamicStorageBuffer,
     mapSize = 1024,
   ) {
     this.pipelineCache = pipelineCache;
+    this.skinStorage = skinStorage;
     this.mapSize = mapSize;
     this.camera = new PerspectiveCamera(60, 1, this._near, this._far);
 
@@ -86,7 +89,11 @@ export class SpotShadowMapManager {
     });
     this.pipelineLayout = device.createPipelineLayout({
       label: "SpotShadowPass PipelineLayout",
-      bindGroupLayouts: [this.bindGroupLayout, modelBindGroupLayout],
+      bindGroupLayouts: [
+        this.bindGroupLayout,
+        modelBindGroupLayout,
+        skinStorage.bindGroupLayout,
+      ],
     });
   }
 
@@ -196,16 +203,23 @@ export class SpotShadowMapManager {
     });
     pass.setBindGroup(0, this.bindGroup);
     pass.setBindGroup(1, modelStorage.group);
+    pass.setBindGroup(2, this.skinStorage.group);
 
     let lastPipeline: GPURenderPipeline | null = null;
     for (const batch of opaqueBatches) {
-      const vertexBuffers = batch.geometry.getPositionVertexBufferLayouts();
+      const skinned = batch.geometry.hasSkinAttributes;
+      const vertexBuffers = skinned
+        ? batch.geometry.getVertexBufferLayouts()
+        : batch.geometry.getPositionVertexBufferLayouts();
       let cached = this.pipelineByGeometry.get(batch.geometry);
       if (!cached || cached.vertexBuffers !== vertexBuffers) {
         const pipeline = this.pipelineCache.getRenderPipeline({
-          label: "SpotShadowDepthPipeline",
+          label: skinned
+            ? "SpotShadowDepthSkinnedPipeline"
+            : "SpotShadowDepthPipeline",
           layout: this.pipelineLayout,
           shaderCode: shadowDepthShaderCode,
+          vertexEntry: skinned ? "vs_skinned" : "vs_main",
           vertexBuffers,
           depthFormat: "depth32float",
           cullMode: "front",
@@ -218,7 +232,11 @@ export class SpotShadowMapManager {
         lastPipeline = cached.pipeline;
         stats.pipelineSwitches++;
       }
-      batch.geometry.bindPosition(pass, this.bindCache, stats);
+      if (skinned) {
+        batch.geometry.bind(pass, this.bindCache, stats);
+      } else {
+        batch.geometry.bindPosition(pass, this.bindCache, stats);
+      }
       batch.geometry.draw(pass, batch.instanceCount, batch.firstInstance);
       stats.drawCalls++;
     }

@@ -5,6 +5,8 @@ import {
   installFakeImageBitmap,
 } from "./helpers/fake-gpu.ts";
 import { GLTFLoader } from "../src/loader/GLTFLoader.ts";
+import { Mesh } from "../src/scene/Mesh.ts";
+import { AnimationMixer } from "../src/animation/Animation.ts";
 
 test("GLTFLoader.parseGLB reports malformed headers/chunks as readable Errors", async () => {
   const dev = createFakeDevice();
@@ -149,4 +151,132 @@ test("GLTFLoader applies node.matrix rotation through quaternion -> YXZ Euler", 
   const node: any = root.children[0];
   assert.ok(node);
   assert.ok(Math.abs(node.rotation[2] - Math.PI / 2) < 1e-5);
+});
+
+test("GLTFLoader builds Skeleton from skins and exposes AnimationClip channels via getAnimations(root)", async () => {
+  const dev = createFakeDevice();
+  const loader = new GLTFLoader(dev.device);
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const normals = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+  const uvs = new Float32Array([0, 0, 1, 0, 0, 1]);
+  const joints = new Float32Array([
+    0, 1, 0, 0,
+    0, 1, 0, 0,
+    0, 1, 0, 0,
+  ]);
+  const weights = new Float32Array([
+    1, 1, 0, 0,
+    1, 1, 0, 0,
+    1, 1, 0, 0,
+  ]);
+  const indices = new Uint16Array([0, 1, 2]);
+  const inverseBind = new Float32Array(32);
+  for (let i = 0; i < 2; i++) {
+    inverseBind[i * 16] = 1;
+    inverseBind[i * 16 + 5] = 1;
+    inverseBind[i * 16 + 10] = 1;
+    inverseBind[i * 16 + 15] = 1;
+  }
+  const times = new Float32Array([0, 1]);
+  const translations = new Float32Array([0, 0, 0, 0, 2, 0]);
+
+  const bufferViews: any[] = [];
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  const add = (data: Float32Array | Uint16Array): number => {
+    const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    const pad = (4 - (offset % 4)) % 4;
+    chunks.push(new Uint8Array(pad));
+    offset += pad;
+    bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: bytes.byteLength });
+    chunks.push(bytes.slice());
+    offset += bytes.byteLength;
+    return bufferViews.length - 1;
+  };
+  const bv = [
+    add(positions),
+    add(normals),
+    add(uvs),
+    add(joints),
+    add(weights),
+    add(indices),
+    add(inverseBind),
+    add(times),
+    add(translations),
+  ];
+  const bin = new Uint8Array(offset);
+  let cursor = 0;
+  for (const chunk of chunks) {
+    bin.set(chunk, cursor);
+    cursor += chunk.byteLength;
+  }
+  const gltf: any = {
+    scene: 0,
+    scenes: [{ nodes: [0, 1] }],
+    nodes: [
+      { name: "SkinnedMesh", mesh: 0, skin: 0 },
+      { name: "JointRoot", children: [2], translation: [0, 1, 0] },
+      { name: "JointChild" },
+    ],
+    meshes: [
+      {
+        primitives: [
+          {
+            attributes: {
+              POSITION: 0,
+              NORMAL: 1,
+              TEXCOORD_0: 2,
+              JOINTS_0: 3,
+              WEIGHTS_0: 4,
+            },
+            indices: 5,
+          },
+        ],
+      },
+    ],
+    skins: [{ joints: [1, 2], inverseBindMatrices: 6 }],
+    animations: [
+      {
+        name: "Move",
+        channels: [{ sampler: 0, target: { node: 2, path: "translation" } }],
+        samplers: [{ input: 7, output: 8, interpolation: "LINEAR" }],
+      },
+    ],
+    accessors: [
+      { bufferView: bv[0], componentType: 5126, count: 3, type: "VEC3" },
+      { bufferView: bv[1], componentType: 5126, count: 3, type: "VEC3" },
+      { bufferView: bv[2], componentType: 5126, count: 3, type: "VEC2" },
+      { bufferView: bv[3], componentType: 5126, count: 3, type: "VEC4" },
+      { bufferView: bv[4], componentType: 5126, count: 3, type: "VEC4" },
+      { bufferView: bv[5], componentType: 5123, count: 3, type: "SCALAR" },
+      { bufferView: bv[6], componentType: 5126, count: 2, type: "MAT4" },
+      { bufferView: bv[7], componentType: 5126, count: 2, type: "SCALAR" },
+      { bufferView: bv[8], componentType: 5126, count: 2, type: "VEC3" },
+    ],
+    bufferViews,
+  };
+
+  const root = await (loader as any).buildScene(gltf, bin);
+  const skinned: Mesh[] = [];
+  root.traverse((node: any) => {
+    if (node instanceof Mesh) skinned.push(node);
+  });
+  assert.equal(skinned.length, 1);
+  const mesh = skinned[0]!;
+  assert.ok(mesh.skin);
+  assert.equal(mesh.geometry.hasSkinAttributes, true);
+  assert.equal(mesh.skin.jointCount, 2);
+  assert.equal(mesh.skin.joints[1]?.name, "JointChild");
+  assert.deepEqual(Array.from(mesh.skin.inverseBindMatrices.slice(0, 2)), [1, 0]);
+
+  const clips = loader.getAnimations(root);
+  assert.equal(clips.length, 1);
+  assert.equal(clips[0]?.name, "Move");
+  assert.equal(clips[0]?.duration, 1);
+  assert.equal(clips[0]?.channels.length, 1);
+  const mixer = new AnimationMixer(clips);
+  mixer.play(0, 0);
+  mixer.setTime(0.5);
+  assert.ok(Math.abs((mesh.skin.joints[1]?.position[1] ?? 0) - 1) < 1e-5);
+  root.dispose();
 });

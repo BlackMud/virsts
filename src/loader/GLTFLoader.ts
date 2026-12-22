@@ -4,6 +4,14 @@ import { Node3D } from "../scene/Node3D";
 import { Geometry } from "../scene/Geometry";
 import { BasicMaterial, Material, PBRMaterial } from "../scene/Material";
 import { Mesh } from "../scene/Mesh";
+import { Skeleton } from "../scene/Skeleton";
+import {
+  quaternionToEulerYXZ,
+  type AnimationChannel,
+  type AnimationClip,
+  type AnimationInterpolation,
+  type AnimationPath,
+} from "../animation/Animation";
 
 /** 标准的glb文件 物理二进制结构严格由以下 3 个部分 首尾相连组成（全部采用小端序 Little-Endian）：
 ┌────────────────────────────────────────────────────────────────┐
@@ -77,6 +85,30 @@ interface GLTFJson {
     rotation?: [number, number, number, number];
     scale?: [number, number, number];
     matrix?: number[];
+    /** glTF skin 索引（只有带 mesh 的节点有意义） */
+    skin?: number;
+  }>;
+
+  // 蒙皮
+  skins?: Array<{
+    name?: string;
+    joints: number[];
+    inverseBindMatrices?: number;
+    skeleton?: number;
+  }>;
+
+  // 关键帧动画
+  animations?: Array<{
+    name?: string;
+    channels: Array<{
+      sampler: number;
+      target: { node?: number; path: string };
+    }>;
+    samplers: Array<{
+      input: number;
+      output: number;
+      interpolation?: string;
+    }>;
   }>;
 
   // 网格模型
@@ -234,6 +266,7 @@ function readAccessorComponent(
 
 export class GLTFLoader {
   private readonly device: GPUDevice;
+  private readonly animationsByRoot = new WeakMap<Node3D, AnimationClip[]>();
 
   constructor(device: GPUDevice) {
     this.device = device;
@@ -255,6 +288,11 @@ export class GLTFLoader {
     }
     const arrayBuffer = await response.arrayBuffer();
     return this.parseGLB(arrayBuffer, materialFactory, url);
+  }
+
+  /** 读取上一次 load/parseGLB 返回的根节点所携带的关键帧动画（无动画时返回空数组）。 */
+  public getAnimations(root: Node3D): AnimationClip[] {
+    return this.animationsByRoot.get(root) ?? [];
   }
 
   /**
@@ -740,6 +778,16 @@ export class GLTFLoader {
             geo.setAttribute("uv", new Float32Array(vertCount * 2), 2);
           }
 
+          const jointsAccIdx = prim.attributes["JOINTS_0"];
+          const weightsAccIdx = prim.attributes["WEIGHTS_0"];
+          if (jointsAccIdx !== undefined && weightsAccIdx !== undefined) {
+            const jointsData = this.readAccessorAsFloat32(gltf, bin, jointsAccIdx);
+            const weightsData = this.readAccessorAsFloat32(gltf, bin, weightsAccIdx);
+            normalizeSkinWeights(weightsData);
+            geo.setAttribute("joints", jointsData, 4);
+            geo.setAttribute("weights", weightsData, 4);
+          }
+
           if (prim.indices !== undefined) {
             const idxData = this.readIndices(gltf, bin, prim.indices);
             geo.setIndex(idxData);
@@ -760,11 +808,14 @@ export class GLTFLoader {
     // 4. 构建场景节点树
     const rootNode = new Node3D();
     rootNode.name = "GLB_Root";
+    const builtNodes = new Map<number, Node3D>();
+    const meshesWithSkin: Array<{ mesh: Mesh; skinIndex: number }> = [];
 
     const buildNode = (nodeIndex: number): Node3D => {
       const nodeDef = gltf.nodes?.at(nodeIndex);
       const node = new Node3D();
       if (!nodeDef) return node;
+      builtNodes.set(nodeIndex, node);
 
       node.name = nodeDef.name ?? `Node_${nodeIndex}`;
 
@@ -782,7 +833,7 @@ export class GLTFLoader {
           node.setScale(nodeDef.scale[0], nodeDef.scale[1], nodeDef.scale[2]);
         }
         if (nodeDef.rotation) {
-          const euler = quatToEulerYXZ(nodeDef.rotation);
+          const euler = quaternionToEulerYXZ(nodeDef.rotation);
           node.setRotation(euler[0], euler[1], euler[2]);
         }
       }
@@ -793,6 +844,9 @@ export class GLTFLoader {
           for (const p of prims) {
             const meshNode = new Mesh(p.geometry, p.material);
             node.add(meshNode);
+            if (nodeDef.skin !== undefined) {
+              meshesWithSkin.push({ mesh: meshNode, skinIndex: nodeDef.skin });
+            }
           }
         }
       }
@@ -812,7 +866,94 @@ export class GLTFLoader {
       }
     }
 
+    // 5. 将 node.skin 的 joints / inverseBindMatrices 实例化为 Skeleton 并绑定到对应 Mesh
+    const skeletons = new Map<number, Skeleton>();
+    for (const { mesh, skinIndex } of meshesWithSkin) {
+      let skeleton = skeletons.get(skinIndex);
+      if (!skeleton) {
+        const skinDef = gltf.skins?.at(skinIndex);
+        if (!skinDef) throw new Error(`无效的 skin 索引: ${skinIndex}`);
+        const joints = skinDef.joints.map((jointIndex) => {
+          const joint = builtNodes.get(jointIndex);
+          if (!joint) {
+            throw new Error(
+              `skin ${skinIndex} 引用了不在当前场景中的关节节点 ${jointIndex}`,
+            );
+          }
+          return joint;
+        });
+        const inverseBindMatrices =
+          skinDef.inverseBindMatrices !== undefined
+            ? this.readAccessorAsFloat32(gltf, bin, skinDef.inverseBindMatrices)
+            : createIdentityMatrices(joints.length);
+        skeleton = new Skeleton(joints, inverseBindMatrices);
+        skeletons.set(skinIndex, skeleton);
+      }
+      mesh.skin = skeleton;
+    }
+
+    // 6. 解析关键帧动画并绑定到本次返回的根节点
+    this.animationsByRoot.set(
+      rootNode,
+      this.buildAnimations(gltf, bin, builtNodes),
+    );
+
     return rootNode;
+  }
+
+  /**
+   * 解析 glTF animations。第一阶段支持 translation / rotation / scale 的 LINEAR / STEP；
+   * CUBICSPLINE、weights（morph target）以及缺失目标节点的通道会被跳过。
+   */
+  private buildAnimations(
+    gltf: GLTFJson,
+    bin: Uint8Array,
+    builtNodes: Map<number, Node3D>,
+  ): AnimationClip[] {
+    const clips: AnimationClip[] = [];
+    for (let animIdx = 0; animIdx < (gltf.animations?.length ?? 0); animIdx++) {
+      const animDef = gltf.animations?.at(animIdx);
+      if (!animDef) continue;
+      const channels: AnimationChannel[] = [];
+      let duration = 0;
+      for (const channelDef of animDef.channels ?? []) {
+        const path = channelDef.target?.path;
+        if (path !== "translation" && path !== "rotation" && path !== "scale") {
+          continue;
+        }
+        const target =
+          channelDef.target.node !== undefined
+            ? builtNodes.get(channelDef.target.node)
+            : undefined;
+        if (!target) continue;
+        const sampler = animDef.samplers?.at(channelDef.sampler);
+        if (!sampler) continue;
+        const interpolation = (sampler.interpolation ?? "LINEAR") as AnimationInterpolation;
+        if (interpolation !== "LINEAR" && interpolation !== "STEP") continue;
+        const times = this.readAccessorAsFloat32(gltf, bin, sampler.input);
+        const values = this.readAccessorAsFloat32(gltf, bin, sampler.output);
+        const components = path === "rotation" ? 4 : 3;
+        if (times.length === 0 || values.length !== times.length * components) {
+          continue;
+        }
+        channels.push({
+          target,
+          path: path as AnimationPath,
+          times,
+          values,
+          interpolation,
+        });
+        duration = Math.max(duration, times[times.length - 1] ?? 0);
+      }
+      if (channels.length > 0) {
+        clips.push({
+          name: animDef.name ?? `Animation_${animIdx}`,
+          duration,
+          channels,
+        });
+      }
+    }
+    return clips;
   }
 
   /**
@@ -1081,23 +1222,34 @@ function applyNodeMatrix(node: Node3D, matrix: ArrayLike<number>): void {
 
   // 旋转矩阵 → 四元数 → Node3D 的 YXZ 欧拉角（与 updateLocalMatrix 的 Ry * Rx * Rz 对应）
   const q = quat.fromMat(r);
-  const euler = quatToEulerYXZ([q[0] ?? 0, q[1] ?? 0, q[2] ?? 0, q[3] ?? 1]);
+  const euler = quaternionToEulerYXZ([q[0] ?? 0, q[1] ?? 0, q[2] ?? 0, q[3] ?? 1]);
   node.setRotation(euler[0], euler[1], euler[2]);
 }
 
-function quatToEulerYXZ(
-  q: [number, number, number, number],
-): [number, number, number] {
-  const m = mat4.fromQuat(quat.fromValues(q[0], q[1], q[2], q[3]));
-  const m12 = m.at(9) ?? 0;
-  const rx = Math.asin(-Math.max(-1, Math.min(1, m12)));
-  let ry = 0;
-  let rz = 0;
-  if (Math.abs(m12) < 0.99999) {
-    ry = Math.atan2(m.at(8) ?? 0, m.at(10) ?? 0);
-    rz = Math.atan2(m.at(1) ?? 0, m.at(5) ?? 0);
-  } else {
-    ry = Math.atan2(-(m.at(2) ?? 0), m.at(0) ?? 0);
+/** 将每顶点 4 个蒙皮权重归一化为和为 1（glTF 允许量化后的轻微误差）。 */
+export function normalizeSkinWeights(weights: Float32Array): void {
+  for (let i = 0; i + 3 < weights.length; i += 4) {
+    const sum =
+      (weights[i] ?? 0) +
+      (weights[i + 1] ?? 0) +
+      (weights[i + 2] ?? 0) +
+      (weights[i + 3] ?? 0);
+    if (sum > 1e-8 && Math.abs(sum - 1) > 1e-6) {
+      weights[i] = (weights[i] ?? 0) / sum;
+      weights[i + 1] = (weights[i + 1] ?? 0) / sum;
+      weights[i + 2] = (weights[i + 2] ?? 0) / sum;
+      weights[i + 3] = (weights[i + 3] ?? 0) / sum;
+    }
   }
-  return [rx, ry, rz];
+}
+
+function createIdentityMatrices(count: number): Float32Array {
+  const out = new Float32Array(count * 16);
+  for (let i = 0; i < count; i++) {
+    out[i * 16] = 1;
+    out[i * 16 + 5] = 1;
+    out[i * 16 + 10] = 1;
+    out[i * 16 + 15] = 1;
+  }
+  return out;
 }

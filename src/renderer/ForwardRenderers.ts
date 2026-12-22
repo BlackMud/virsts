@@ -268,12 +268,14 @@ export class ForwardRenderer {
       this.device,
       this.pipelineCache,
       this.batcher.modelStorage.bindGroupLayout,
+      this.batcher.skinMatrixStorage,
       2048,
     );
     this.spotShadowManager = new SpotShadowMapManager(
       this.device,
       this.pipelineCache,
       this.batcher.modelStorage.bindGroupLayout,
+      this.batcher.skinMatrixStorage,
       1024,
     );
 
@@ -647,6 +649,7 @@ export class ForwardRenderer {
       pass.setBindGroup(0, this.frameBindGroup);
     }
     pass.setBindGroup(2, this.batcher.modelStorage.group);
+    pass.setBindGroup(3, this.batcher.skinMatrixStorage.group);
 
     this.drawBatchList(pass, opaqueBatches);
 
@@ -663,6 +666,7 @@ export class ForwardRenderer {
       if (this.frameBindGroup) {
         pass.setBindGroup(0, this.frameBindGroup);
       }
+      pass.setBindGroup(3, this.batcher.skinMatrixStorage.group);
     }
 
     this.drawBatchList(pass, transparentBatches);
@@ -806,6 +810,7 @@ export class ForwardRenderer {
           this.frameBindGroupLayout,
           matLayout,
           this.batcher.modelStorage.bindGroupLayout,
+          this.batcher.skinMatrixStorage.bindGroupLayout,
         ],
       });
       this.pipelineLayoutCache.set(matLayout, layout);
@@ -857,12 +862,15 @@ export class ForwardRenderer {
       materialEntry.geometryPipelines.set(geometry, geometryVariants);
     }
     const featureKey = material.getPipelineFeatureKey();
-    let geometryEntry = geometryVariants.get(featureKey);
+    const skinned = geometry.hasSkinAttributes;
+    const variantKey = featureKey | (skinned ? 0x1000000 : 0);
+    let geometryEntry = geometryVariants.get(variantKey);
     if (!geometryEntry || geometryEntry.vertexBuffers !== vertexBuffers) {
       const pipeline = this.pipelineCache.getRenderPipeline({
         label: material.name || "ForwardPipeline",
         layout: pipelineLayout,
         shaderCode,
+        vertexEntry: skinned ? "vs_skinned" : "vs_main",
         vertexBuffers,
         colorFormat: this.hdrTarget.format,
         depthFormat: this.gpu.depthFormat,
@@ -873,7 +881,7 @@ export class ForwardRenderer {
         fragmentConstants: material.getPipelineConstants(),
       });
       geometryEntry = { vertexBuffers, pipeline };
-      geometryVariants.set(featureKey, geometryEntry);
+      geometryVariants.set(variantKey, geometryEntry);
     }
     return geometryEntry.pipeline;
   }

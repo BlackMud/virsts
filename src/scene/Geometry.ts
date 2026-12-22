@@ -23,7 +23,13 @@ import { Box3 } from "./BoundingBox";
 /**
  * 顶点名称
  */
-export type vertexName = "position" | "normal" | "uv" | "color";
+export type vertexName =
+  | "position"
+  | "normal"
+  | "uv"
+  | "color"
+  | "joints"
+  | "weights";
 
 /**
  * 引擎标准顶点属性端口规范（与 WGSL @location 一一对应）
@@ -33,6 +39,8 @@ export const ATTRIBUTE_LOCATIONS: Record<vertexName, number> = {
   normal: 1,
   uv: 2,
   color: 3,
+  joints: 4,
+  weights: 5,
 };
 
 /**
@@ -137,6 +145,11 @@ export class Geometry {
     if (data.length % itemSize !== 0) {
       throw new RangeError(
         `setAttribute("${name}") 的 data.length ${data.length} 必须能被 itemSize ${itemSize} 整除`,
+      );
+    }
+    if ((name === "joints" || name === "weights") && itemSize !== 4) {
+      throw new RangeError(
+        `setAttribute("${name}") 的 itemSize 必须为 4（vec4 蒙皮属性），当前为 ${itemSize}`,
       );
     }
     const vertexCount = data.length / itemSize;
@@ -285,6 +298,11 @@ export class Geometry {
    */
   public getPositions(): Float32Array | null {
     return this.positionData;
+  }
+
+  /** 是否同时具备 JOINTS_0 / WEIGHTS_0 蒙皮顶点属性（vec4 float32）。 */
+  public get hasSkinAttributes(): boolean {
+    return this.attributes.has("joints") && this.attributes.has("weights");
   }
 
   /**
